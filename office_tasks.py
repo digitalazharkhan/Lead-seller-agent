@@ -20,11 +20,11 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from email_writer import build_email
+from discover import CATEGORY_NAMES, output_path as discover_output_path
 from sender import FILE_NAME, SENT_LOG, load_json, load_leads
 from server import connect_database
 
 ROOT = Path(__file__).resolve().parent
-DISCOVER_OUTPUT_FILE = "leads_all_lahore.json"
 MAX_OUTPUT_CHARS = 65_536
 MAX_EVENT_MESSAGE_CHARS = 1_000
 TASK_LIMIT = 100
@@ -87,11 +87,11 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def validate_task_request(payload: Any) -> tuple[str, str | None]:
+def validate_task_request(payload: Any) -> tuple[str, str | None, dict[str, str]]:
     if not isinstance(payload, dict):
         raise TaskValidationError("Request body must be a JSON object.")
-    if set(payload) - {"task", "lead_name"}:
-        raise TaskValidationError("Only task and lead_name are accepted.")
+    if set(payload) - {"task", "lead_name", "city", "category"}:
+        raise TaskValidationError("Only task, lead_name, city, and category are accepted.")
 
     task_type = payload.get("task")
     if not isinstance(task_type, str) or task_type not in TASK_ROLES:
@@ -108,7 +108,24 @@ def validate_task_request(payload: Any) -> tuple[str, str | None]:
         lead_name = lead_name.strip()
         if not lead_name or len(lead_name) > 120:
             raise TaskValidationError("lead_name must contain 1 to 120 characters.")
-    return task_type, lead_name
+    parameters: dict[str, str] = {}
+    if "city" in payload or "category" in payload:
+        if task_type != "discover":
+            raise TaskValidationError("city and category are only valid for discover tasks.")
+        city = payload.get("city", "Lahore")
+        if not isinstance(city, str) or not re.fullmatch(
+            r"[\w][\w .,'-]{0,119}", city.strip(), re.UNICODE
+        ):
+            raise TaskValidationError("city must contain 1 to 120 characters.")
+        parameters["city"] = city.strip()
+        category = payload.get("category")
+        if category is not None:
+            if not isinstance(category, str) or category not in CATEGORY_NAMES:
+                raise TaskValidationError(
+                    f"category must be one of: {', '.join(CATEGORY_NAMES)}."
+                )
+            parameters["category"] = category
+    return task_type, lead_name, parameters
 
 
 def validate_task_id(task_id: str) -> bool:
@@ -195,6 +212,18 @@ def initialize_task_database(database_path: Path) -> None:
             "VALUES (2, ?)",
             (utc_now(),),
         )
+        task_columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(office_tasks)")
+        }
+        if "input_json" not in task_columns:
+            db.execute(
+                "ALTER TABLE office_tasks ADD COLUMN input_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        db.execute(
+            "INSERT OR IGNORE INTO office_schema_migrations(version, applied_at) "
+            "VALUES (3, ?)",
+            (utc_now(),),
+        )
 
 
 def task_to_json(row: sqlite3.Row, *, include_output: bool = True) -> dict[str, Any]:
@@ -203,6 +232,7 @@ def task_to_json(row: sqlite3.Row, *, include_output: bool = True) -> dict[str, 
         "task": row["task"],
         "role": row["role"],
         "status": row["status"],
+        "input": json.loads(row["input_json"]) if "input_json" in row.keys() else {},
         "lead_name": row["lead_name"],
         "created_at": row["created_at"],
         "assigned_at": row["assigned_at"],
@@ -274,10 +304,31 @@ class TaskRunner:
         task_type: str,
         lead_name: str | None = None,
         *,
+        parameters: dict[str, str] | None = None,
         reject_if_busy: bool = False,
     ) -> dict[str, Any]:
         if task_type not in TASK_ROLES:
             raise TaskValidationError("Task is not allowlisted.")
+        task_parameters = parameters or {}
+        if not isinstance(task_parameters, dict):
+            raise TaskValidationError("Task parameters must be an object.")
+        if set(task_parameters) - {"city", "category"}:
+            raise TaskValidationError("Unsupported task parameters.")
+        if task_parameters and task_type != "discover":
+            raise TaskValidationError("city and category are only valid for discover tasks.")
+        city = task_parameters.get("city", "Lahore")
+        if not isinstance(city, str) or not re.fullmatch(
+            r"[\w][\w .,'-]{0,119}", city.strip(), re.UNICODE
+        ):
+            raise TaskValidationError("city must contain 1 to 120 characters.")
+        category = task_parameters.get("category")
+        if category is not None and category not in CATEGORY_NAMES:
+            raise TaskValidationError("Discovery category is not allowlisted.")
+        stored_parameters = (
+            {"city": city.strip(), **({"category": category} if category else {})}
+            if task_type == "discover"
+            else {}
+        )
         task_id = uuid.uuid4().hex
         now = utc_now()
         with self._condition, database_connection(self.database_path) as db:
@@ -291,10 +342,18 @@ class TaskRunner:
                     raise TaskQueueBusy("Another office task is already queued or running.")
             db.execute(
                 """
-                INSERT INTO office_tasks(id, task, role, status, lead_name, created_at)
-                VALUES (?, ?, ?, 'queued', ?, ?)
+                INSERT INTO office_tasks
+                    (id, task, role, status, lead_name, created_at, input_json)
+                VALUES (?, ?, ?, 'queued', ?, ?, ?)
                 """,
-                (task_id, task_type, TASK_ROLES[task_type], lead_name, now),
+                (
+                    task_id,
+                    task_type,
+                    TASK_ROLES[task_type],
+                    lead_name,
+                    now,
+                    json.dumps(stored_parameters, ensure_ascii=False),
+                ),
             )
             self._insert_event(
                 db, task_id, "queued", "Task added to the office queue.", {}
@@ -538,7 +597,11 @@ class TaskRunner:
             raise TaskVerificationError(f"Allowlisted script {script} is unavailable.")
 
         leads_path = self.root / (
-            DISCOVER_OUTPUT_FILE if task["task"] == "discover" else FILE_NAME
+            discover_output_path(
+                json.loads(task.get("input_json") or "{}").get("city", "Lahore")
+            ).name
+            if task["task"] == "discover"
+            else FILE_NAME
         )
         before_leads = self._file_snapshot(leads_path)
         before_sent_log = self._file_snapshot(self.root / SENT_LOG)
@@ -550,6 +613,11 @@ class TaskRunner:
                     "SELECT COUNT(*) FROM prospects WHERE is_demo = 0"
                 ).fetchone()[0]
         command = [sys.executable, str(script_path)]
+        if task["task"] == "discover":
+            parameters = json.loads(task.get("input_json") or "{}")
+            command.append(parameters.get("city", "Lahore"))
+            if parameters.get("category"):
+                command.extend(["--category", parameters["category"]])
         if task["task"] == "import":
             command.extend(["--db", str(self.database_path.resolve())])
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
@@ -785,7 +853,11 @@ class TaskRunner:
             }
 
         leads_path = self.root / (
-            DISCOVER_OUTPUT_FILE if task_type == "discover" else FILE_NAME
+            discover_output_path(
+                json.loads(task.get("input_json") or "{}").get("city", "Lahore")
+            ).name
+            if task_type == "discover"
+            else FILE_NAME
         )
         current = self._file_snapshot(leads_path)
         if current is None:
@@ -815,7 +887,7 @@ class TaskRunner:
             raise TaskVerificationError("Score output contains a missing or invalid score.")
         result: dict[str, Any] = {"lead_count": len(leads)}
         if task_type == "discover":
-            result["output_file"] = DISCOVER_OUTPUT_FILE
+            result["output_file"] = leads_path.name
         return result
 
     def _finish(

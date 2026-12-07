@@ -20,8 +20,7 @@ ALLOWED_STATUSES = {"new", "contacted", "replied", "opted-out", "client"}
 MAX_REQUEST_BYTES = 16_384
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
-# These fictional entries keep the existing demo dashboard populated while
-# making their sample status explicit in the API and database.
+# These sample records are explicitly marked in the database and are not user data.
 DEMO_PROSPECTS = (
     ("Juniper & Oak Coffee", "Coffee shop", "Portland, OR", "(503) 555-0134", "hello@juniperoak.example", 94, "new", 186),
     ("Wild Fern Floral", "Florist", "Portland, OR", "(503) 555-0182", "wildfern@example.com", 89, "new", 124),
@@ -267,27 +266,7 @@ class SiteSellerHandler(BaseHTTPRequestHandler):
             )
             return
 
-        static_files = {
-            "/": ("index.html", "text/html; charset=utf-8"),
-            "/index.html": ("index.html", "text/html; charset=utf-8"),
-            "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-            "/styles.css": ("styles.css", "text/css; charset=utf-8"),
-        }
-        static_file = static_files.get(path)
-        if static_file is None:
-            self.send_json(404, {"error": "Not found."})
-            return
-        file_path = self.web_root / static_file[0]
-        try:
-            body = file_path.read_bytes()
-        except OSError:
-            self.send_json(404, {"error": "File not found."})
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", static_file[1])
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self.send_json(404, {"error": "Not found."})
 
     def do_POST(self) -> None:
         if urlsplit(self.path).path != "/api/prospects":

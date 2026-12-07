@@ -78,7 +78,8 @@ def all_leads(root: Path = ROOT) -> list:
     sent = load_json(root / SENT_LOG, {})
     opt = load_opt_outs(root / "unsubscribed.txt")
     combined = load_leads(root / FILE_NAME)
-    combined.extend(load_leads(root / "leads_all_lahore.json"))
+    for path in sorted(root.glob("leads_all_*.json")):
+        combined.extend(load_leads(path))
     unique: dict[tuple[str, str], dict] = {}
     for lead in combined:
         name = " ".join((lead.get("name") or "").split()).casefold()
@@ -111,24 +112,9 @@ def pitch_draft_to_json(row: sqlite3.Row, *, saved: bool = True) -> dict:
 class DeskHandler(base.SiteSellerHandler):
     task_runner: TaskRunner | None = None
 
-    def send_file(self, name: str, content_type: str) -> None:
-        try:
-            body = (self.web_root / name).read_bytes()
-        except OSError:
-            self.send_json(404, {"error": f"{name} nahi mili."})
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
     def do_GET(self) -> None:
         url = urlsplit(self.path)
-        if url.path in ("/", "/index.html", "/desk"):
-            self.send_file("desk.html", "text/html; charset=utf-8")
-        elif url.path == "/api/leads":
+        if url.path == "/api/leads":
             root = self.task_runner.root if self.task_runner is not None else ROOT
             self.send_json(200, {"leads": all_leads(root)})
         elif url.path == "/api/pitch":
@@ -534,7 +520,7 @@ class DeskHandler(base.SiteSellerHandler):
             return
         try:
             payload = self.read_json()
-            task_type, lead_name = validate_task_request(payload)
+            task_type, lead_name, parameters = validate_task_request(payload)
         except base.ValidationError as error:
             self.send_json(400, {"error": str(error)})
             return
@@ -542,7 +528,7 @@ class DeskHandler(base.SiteSellerHandler):
             self.send_json(400, {"error": str(error)})
             return
         try:
-            task = runner.submit(task_type, lead_name)
+            task = runner.submit(task_type, lead_name, parameters=parameters)
         except sqlite3.Error:
             self.send_json(500, {"error": "Could not queue office task."})
             return

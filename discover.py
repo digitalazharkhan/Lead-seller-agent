@@ -45,6 +45,10 @@ CATEGORIES = [
     ("travel_agency", "shop", "travel_agency"),
     ("travel_agency", "office", "travel_agent"),
 ]
+CATEGORY_NAMES = tuple(dict.fromkeys(category for category, _, _ in CATEGORIES))
+CATEGORY_GROUPS = {
+    "clinic": {"clinic", "doctors", "dentist"},
+}
 
 
 def build_query(city: str, key: str, value: str | None) -> str:
@@ -162,16 +166,29 @@ def output_path(city: str) -> Path:
     return Path(f"leads_all_{city_slug}.json")
 
 
-def discover(city: str = DEFAULT_CITY, destination: Path | None = None) -> list[dict]:
+def discover(
+    city: str = DEFAULT_CITY,
+    destination: Path | None = None,
+    category: str | None = None,
+) -> list[dict]:
     city = city.strip()
-    if not city or len(city) > 120:
+    if not re.fullmatch(r"[\w][\w .,'-]{0,119}", city, re.UNICODE):
         raise ValueError("City must contain 1 to 120 characters.")
+    if category is not None and category not in CATEGORY_NAMES:
+        raise ValueError("Category is not supported.")
 
     leads_by_location: dict[tuple[str, str], dict] = {}
-    for index, (category, key, value) in enumerate(CATEGORIES):
-        print(f"Overpass: discovering {category} in {city}.")
-        data = fetch_category(category, city, key, value)
-        for lead in extract_leads(data.get("elements", []), category, city):
+    selected_categories = (
+        CATEGORY_GROUPS.get(category, {category}) if category else None
+    )
+    categories = [
+        item for item in CATEGORIES
+        if selected_categories is None or item[0] in selected_categories
+    ]
+    for index, (category_name, key, value) in enumerate(categories):
+        print(f"Overpass: discovering {category_name} in {city}.")
+        data = fetch_category(category_name, city, key, value)
+        for lead in extract_leads(data.get("elements", []), category_name, city):
             unique_key = (lead["name"].casefold(), lead["location"].casefold())
             existing = leads_by_location.get(unique_key)
             if existing is None:
@@ -180,7 +197,7 @@ def discover(city: str = DEFAULT_CITY, destination: Path | None = None) -> list[
                 for field in ("website", "phone", "address"):
                     if not existing[field] and lead[field]:
                         existing[field] = lead[field]
-        if index + 1 < len(CATEGORIES):
+        if index + 1 < len(categories):
             time.sleep(REQUEST_DELAY_SECONDS)
 
     leads = list(leads_by_location.values())
@@ -193,8 +210,9 @@ def discover(city: str = DEFAULT_CITY, destination: Path | None = None) -> list[
 def main() -> None:
     parser = argparse.ArgumentParser(description="Discover businesses using OpenStreetMap.")
     parser.add_argument("city", nargs="?", default=DEFAULT_CITY, help="City name (default: Lahore).")
+    parser.add_argument("--category", choices=CATEGORY_NAMES, help="Discover one category only.")
     args = parser.parse_args()
-    discover(args.city)
+    discover(args.city, category=args.category)
 
 
 if __name__ == "__main__":

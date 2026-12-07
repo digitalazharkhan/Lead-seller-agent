@@ -10,18 +10,20 @@ import {
   Clock3,
   ChevronLeft,
   Download,
-  Menu,
   Globe,
   Mail,
   MapPin,
+  Moon,
   Phone,
   Plus,
   Pencil,
   RefreshCw,
   Search,
   Send,
+  Settings,
   ShieldCheck,
   Sparkles,
+  Sun,
   LayoutDashboard,
   ClipboardList,
   MessageSquare,
@@ -32,6 +34,7 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import { AnimatePresence, motion, useMotionValue, useReducedMotion, useSpring, useTransform } from "framer-motion";
+import { useTheme } from "next-themes";
 import {
   FormEvent,
   useCallback,
@@ -91,15 +94,16 @@ type ChatMessage = {
 
 type EmployeeChats = Partial<Record<StaffId, ChatMessage[]>>;
 
-type PageId = "overview" | "leads" | "prospects" | "inbox" | "workflows" | "analytics";
+type PageId = "overview" | "leads" | "prospects" | "inbox" | "workflows" | "analytics" | "settings";
 
 const NAV_ITEMS: Array<{ id: PageId; label: string; icon: typeof LayoutDashboard }> = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "overview", label: "Dashboard", icon: LayoutDashboard },
   { id: "leads", label: "Leads", icon: Building2 },
-  { id: "prospects", label: "Prospects", icon: UsersRound },
-  { id: "inbox", label: "Inbox", icon: MessageSquare },
-  { id: "workflows", label: "Workflows", icon: ClipboardList },
-  { id: "analytics", label: "Analytics", icon: Activity },
+  { id: "prospects", label: "Clients", icon: UsersRound },
+  { id: "workflows", label: "Run Work", icon: ClipboardList },
+  { id: "inbox", label: "Team Chat", icon: MessageSquare },
+  { id: "analytics", label: "Reports", icon: Activity },
+  { id: "settings", label: "Settings", icon: Settings },
 ];
 
 type PendingChatTask = {
@@ -1358,9 +1362,10 @@ function CountUp({ value }: { value: number }) {
 }
 
 export function OfficeClient() {
+  const { resolvedTheme, setTheme } = useTheme();
   const [activePage, setActivePage] = useState<PageId>("overview");
   const [mobileInboxOpen, setMobileInboxOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [themeMounted, setThemeMounted] = useState(false);
   const [detailDrawerOpen, setDetailDrawerOpen] = useState(false);
   const [editingPitchTaskId, setEditingPitchTaskId] = useState<string | null>(null);
   const [chatReadThrough, setChatReadThrough] = useState<Partial<Record<StaffId, string>>>({});
@@ -1391,6 +1396,8 @@ export function OfficeClient() {
   const [leadSearch, setLeadSearch] = useState("");
   const [leadStatusFilter, setLeadStatusFilter] = useState("all");
   const [leadCategoryFilter, setLeadCategoryFilter] = useState("all");
+  const [leadEmailOnly, setLeadEmailOnly] = useState(false);
+  const [leadScoreMin, setLeadScoreMin] = useState(0);
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [loading, setLoading] = useState(true);
   const [backendError, setBackendError] = useState("");
@@ -1417,6 +1424,8 @@ export function OfficeClient() {
   const floorCueEventsRef = useRef(new Set<string>());
   const chatResponseRequestsRef = useRef(new Set<string>());
   const reduceMotion = useReducedMotion();
+
+  useEffect(() => setThemeMounted(true), []);
 
   useEffect(() => {
     try {
@@ -1679,6 +1688,47 @@ export function OfficeClient() {
     () => [...tasks].sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at)),
     [tasks],
   );
+  const activityByMonth = useMemo(() => {
+    const now = new Date();
+    const months = Array.from({ length: 6 }, (_, index) => {
+      const date = new Date(now.getFullYear(), now.getMonth() - 5 + index, 1);
+      return {
+        year: date.getFullYear(),
+        month: date.getMonth(),
+        label: date.toLocaleString(undefined, { month: "short" }),
+        leads: 0,
+        withEmail: 0,
+        goodLeads: 0,
+        ready: 0,
+        tasks: 0,
+      };
+    });
+    const monthFor = (value: string) => {
+      const dateParts = /^(\d{4})-(\d{2})/.exec(value);
+      if (dateParts) {
+        const year = Number(dateParts[1]);
+        const month = Number(dateParts[2]) - 1;
+        return months.find((entry) => entry.year === year && entry.month === month);
+      }
+      const date = new Date(value);
+      if (!Number.isFinite(date.getTime())) return undefined;
+      return months.find((month) => month.year === date.getUTCFullYear() && month.month === date.getUTCMonth());
+    };
+
+    for (const lead of leads) {
+      const month = monthFor(lead.date);
+      if (!month) continue;
+      month.leads += 1;
+      if (lead.email || lead.all_emails.length) month.withEmail += 1;
+      if (lead.score !== null && lead.score >= 75) month.goodLeads += 1;
+      if (lead.status === "ready") month.ready += 1;
+    }
+    for (const task of tasks) {
+      const month = monthFor(task.created_at);
+      if (month) month.tasks += 1;
+    }
+    return months;
+  }, [leads, tasks]);
   const latestTasksByType = useMemo(() => {
     const latest = new Map<TaskType, OfficeTask>();
     for (const task of recentTasks) {
@@ -1994,9 +2044,14 @@ export function OfficeClient() {
     }
   }
 
+  const realProspects = useMemo(
+    () => prospects.filter((prospect) => !prospect.isDemo),
+    [prospects],
+  );
+
   const filteredProspects = useMemo(() => {
     const query = prospectSearch.trim().toLocaleLowerCase();
-    return prospects.filter((prospect) => {
+    return realProspects.filter((prospect) => {
       const matchesQuery = !query ||
         [prospect.name, prospect.category, prospect.city, prospect.email, prospect.phone]
           .join(" ")
@@ -2006,7 +2061,7 @@ export function OfficeClient() {
         (prospectStatusFilter === "all" || prospect.status === prospectStatusFilter) &&
         (prospectCategoryFilter === "all" || prospect.category.trim().toLocaleLowerCase() === prospectCategoryFilter);
     });
-  }, [prospects, prospectSearch, prospectStatusFilter, prospectCategoryFilter]);
+  }, [realProspects, prospectSearch, prospectStatusFilter, prospectCategoryFilter]);
 
   const selectedProspect = filteredProspects.find(
     (prospect) => prospect.id === selectedProspectId,
@@ -2052,11 +2107,13 @@ export function OfficeClient() {
           .toLocaleLowerCase()
           .includes(query);
       return matchesQuery &&
+        (!leadEmailOnly || Boolean(lead.email || lead.all_emails.length)) &&
+        (leadScoreMin === 0 || (lead.score !== null && lead.score >= leadScoreMin)) &&
         (leadStatusFilter === "all" || lead.status === leadStatusFilter) &&
         (leadCategoryFilter === "all" ||
           lead.category.trim().toLocaleLowerCase() === leadCategoryFilter);
     });
-  }, [leads, leadSearch, leadStatusFilter, leadCategoryFilter]);
+  }, [leads, leadSearch, leadEmailOnly, leadScoreMin, leadStatusFilter, leadCategoryFilter]);
 
   const selectedLead = filteredLeads.find((lead) => lead.name === selectedLeadName) ??
     filteredLeads[0] ?? null;
@@ -2229,51 +2286,80 @@ export function OfficeClient() {
     connected: "Backend connected",
     reconnecting: "Reconnecting",
   }[connection];
-  const workspaceSummary = summarizeWorkspace(leads, prospects.length, tasks);
+  const workspaceSummary = summarizeWorkspace(leads, realProspects.length, tasks);
   const overviewStats = [
-    { label: "Total leads", value: workspaceSummary.totalLeads, icon: Building2 },
-    { label: "With email", value: workspaceSummary.leadsWithEmail, icon: Mail },
-    { label: "Good leads · 75+", value: workspaceSummary.goodLeads, icon: CheckCircle2 },
-    { label: "Ready to send", value: workspaceSummary.readyToSend, icon: Send },
-    { label: "Tasks done / failed", value: `${workspaceSummary.tasksDone} / ${workspaceSummary.tasksFailed}`, icon: Activity },
+    { label: "Total leads", value: workspaceSummary.totalLeads, icon: Building2, points: activityByMonth.map((month) => month.leads) },
+    { label: "With email", value: workspaceSummary.leadsWithEmail, icon: Mail, points: activityByMonth.map((month) => month.withEmail) },
+    { label: "Good leads 75+", value: workspaceSummary.goodLeads, icon: CheckCircle2, points: activityByMonth.map((month) => month.goodLeads) },
+    { label: "Ready to send", value: workspaceSummary.readyToSend, icon: Send, points: activityByMonth.map((month) => month.ready) },
   ];
   const scoreBuckets = distributeLeadScores(leads);
+  const pageTitle = NAV_ITEMS.find((item) => item.id === activePage)?.label ?? "Dashboard";
+  const ThemeIcon = resolvedTheme === "dark" ? Sun : Moon;
+  const topLeadCategory = [...leadCategoryCounts].sort((left, right) => right[1] - left[1])[0];
+  const bestLeadScore = leads.reduce<number | null>(
+    (best, lead) => lead.score !== null && (best === null || lead.score > best) ? lead.score : best,
+    null,
+  );
+
+  function applyOverviewFilter(label: string) {
+    setLeadSearch("");
+    setLeadCategoryFilter("all");
+    setLeadEmailOnly(label === "With email");
+    setLeadScoreMin(label === "Good leads 75+" ? 75 : 0);
+    setLeadStatusFilter(label === "Ready to send" ? "ready" : "all");
+    setActivePage("leads");
+  }
+
+  function toggleTheme() {
+    setTheme(resolvedTheme === "dark" ? "light" : "dark");
+  }
+
+  function sparkline(points: number[]) {
+    const max = Math.max(1, ...points);
+    return points.map((point, index) => {
+      const x = points.length > 1 ? (index / (points.length - 1)) * 100 : 50;
+      const y = 28 - (point / max) * 24;
+      return `${x},${y}`;
+    }).join(" ");
+  }
 
   return (
     <div className={styles.crmApp}>
       <header className={styles.crmHeader}>
         <Link className={styles.crmBrand} href="/" aria-label="AI Khan Lead Workspace">
           <Image src="/brand/logo.png" alt="" width={806} height={512} priority />
-          <span><strong>AI KHAN</strong><small>LEAD WORKSPACE</small></span>
         </Link>
-        <nav className={styles.topNav} aria-label="Main navigation">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button className={`${styles.topNavItem} ${activePage === item.id ? styles.topNavItemActive : ""}`} type="button" key={item.id} onClick={() => { setActivePage(item.id); setMobileMenuOpen(false); }} aria-current={activePage === item.id ? "page" : undefined}>
-                {activePage === item.id && <motion.i className={styles.topNavIndicator} layoutId="crm-active-pill" transition={{ type: "spring", stiffness: 360, damping: 32 }} />}
-                <Icon aria-hidden="true" /><span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        <div className={styles.crmHeaderTitle}><strong>{pageTitle}</strong><small>AI Khan Command Center</small></div>
+        <label className={styles.crmHeaderSearch}>
+          <Search aria-hidden="true" />
+          <span className={styles.srOnly}>Search leads</span>
+          <input value={leadSearch} onChange={(event) => setLeadSearch(event.target.value)} onFocus={() => setActivePage("leads")} placeholder="Search leads..." />
+        </label>
         <div className={styles.crmHeaderActions}>
           <span className={styles.crmConnection} role="status" aria-live="polite"><i className={connection === "connected" ? styles.crmOnline : styles.crmWaiting} />{connectionLabel}</span>
+          <button className={styles.crmHeaderExport} type="button" onClick={() => exportLeads("csv")} disabled={leadsLoading || Boolean(leadsError)}><Download aria-hidden="true" /><span>Export</span></button>
+          <button className={styles.crmIconButton} type="button" onClick={toggleTheme} aria-label={`Switch to ${resolvedTheme === "dark" ? "light" : "dark"} theme`} title="Toggle theme" disabled={!themeMounted}>
+            <ThemeIcon aria-hidden="true" />
+          </button>
           <button className={styles.crmIconButton} type="button" aria-label="Open workflows and task alerts" title="Task alerts" onClick={() => setActivePage("workflows")}>
             <Bell aria-hidden="true" />
-            {tasks.some((task) => task.status === "failed") && <i className={styles.notificationDot} />}
-          </button>
-          <button className={`${styles.crmIconButton} ${styles.mobileMenuButton}`} type="button" aria-label="Open navigation menu" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen((open) => !open)}>
-            <Menu aria-hidden="true" />
+            {tasks.some((task) => ["failed", "timed_out", "interrupted"].includes(task.status)) && <i className={styles.notificationDot} />}
           </button>
         </div>
       </header>
 
-      {mobileMenuOpen && (
-        <nav className={styles.crmMobileMenu} aria-label="Mobile navigation">
-          {NAV_ITEMS.map((item) => <button type="button" key={item.id} onClick={() => { setActivePage(item.id); setMobileMenuOpen(false); }}>{item.label}</button>)}
-        </nav>
-      )}
+      <nav className={styles.topNav} aria-label="Main navigation">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button className={`${styles.topNavItem} ${activePage === item.id ? styles.topNavItemActive : ""}`} type="button" key={item.id} onClick={() => { setActivePage(item.id); setMobileInboxOpen(false); }} aria-current={activePage === item.id ? "page" : undefined}>
+              {activePage === item.id && <motion.i className={styles.topNavIndicator} layoutId="crm-active-pill" transition={{ type: "spring", stiffness: 360, damping: 32 }} />}
+              <Icon aria-hidden="true" /><span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
       <main className={styles.crmMain}>
         {backendError && <div className={styles.crmError} role="alert"><WifiOff aria-hidden="true" />{backendError}</div>}
@@ -2288,12 +2374,21 @@ export function OfficeClient() {
           >
             {activePage === "overview" && (
               <>
-                <div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>YOUR WORKSPACE</p><h1>Overview</h1><p>Lead activity and task execution, in one place.</p></div><button className={styles.crmSecondaryButton} type="button" onClick={() => void refreshSnapshot()}><RefreshCw aria-hidden="true" />Refresh</button></div>
+                <div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>YOUR WORKSPACE</p><h1>Dashboard</h1><p>Real lead activity and task execution, in one place.</p></div><button className={styles.crmSecondaryButton} type="button" onClick={() => void refreshSnapshot()}><RefreshCw aria-hidden="true" />Refresh</button></div>
                 <div className={styles.crmStatGrid}>
                   {overviewStats.map((stat, index) => {
                     const Icon = stat.icon;
-                    return <motion.article className={styles.crmStatCard} key={stat.label} initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: reduceMotion ? 0 : index * 0.045 }}><div><span>{stat.label}</span><Icon aria-hidden="true" /></div><strong>{leadsLoading || loading ? "—" : typeof stat.value === "number" ? <CountUp value={stat.value} /> : stat.value}</strong></motion.article>;
+                    return <motion.button className={styles.crmStatCard} type="button" key={stat.label} onClick={() => applyOverviewFilter(stat.label)} aria-label={`View leads: ${stat.label}`} initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: reduceMotion ? 0 : index * 0.045 }}><div><span>{stat.label}</span><Icon aria-hidden="true" /></div><strong>{leadsLoading || loading ? <span className={styles.crmSkeleton} role="status" aria-label="Loading metric" /> : <CountUp value={stat.value} />}</strong><svg className={styles.crmStatSparkline} viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><polyline points={sparkline(stat.points)} /></svg></motion.button>;
                   })}
+                </div>
+                <section className={styles.crmCard} aria-labelledby="activity-chart-title">
+                  <div className={styles.crmCardHeading}><div><h2 id="activity-chart-title">Leads and tasks over time</h2><p>Monthly activity from dated lead records and persisted task history</p></div></div>
+                  {activityByMonth.every((month) => month.leads === 0 && month.tasks === 0) ? <p className={styles.crmEmpty}>No dated activity is available yet.</p> : <><div className={styles.crmActivityChart}>{activityByMonth.map((month) => { const max = Math.max(1, ...activityByMonth.flatMap((entry) => [entry.leads, entry.tasks])); return <div className={styles.crmActivityMonth} key={`${month.year}-${month.month}`}><div className={styles.crmActivityBars}><span className={styles.crmLeadBar} style={{ height: `${Math.max(3, month.leads / max * 100)}%` }} title={`${month.leads} leads in ${month.label} ${month.year}`} aria-label={`${month.leads} leads in ${month.label} ${month.year}`} /><span className={styles.crmTaskBar} style={{ height: `${Math.max(3, month.tasks / max * 100)}%` }} title={`${month.tasks} tasks in ${month.label} ${month.year}`} aria-label={`${month.tasks} tasks in ${month.label} ${month.year}`} /></div><small>{month.label}</small></div>; })}</div><div className={styles.crmChartLegend}><span><i className={styles.crmLeadBar} />Leads</span><span><i className={styles.crmTaskBar} />Tasks</span></div></>}
+                </section>
+                <div className={styles.crmSummaryRow} aria-label="Workspace summary">
+                  <div><span>Top category</span><strong>{topLeadCategory ? `${topLeadCategory[0].replace(/_/g, " ")} · ${topLeadCategory[1]}` : "No lead data"}</strong></div>
+                  <div><span>Best score</span><strong>{bestLeadScore ?? "No score data"}</strong></div>
+                  <div><span>Last run</span><strong>{recentTasks[0] ? `${TASK_LABELS[recentTasks[0].task]} · ${formatDateTime(recentTasks[0].created_at)} · ${STATUS_LABELS[recentTasks[0].status]}` : "No task history"}</strong></div>
                 </div>
                 <div className={styles.crmOverviewGrid}>
                   <section className={styles.crmCard} aria-labelledby="overview-category-title">
@@ -2301,7 +2396,7 @@ export function OfficeClient() {
                     {leadCategoryCounts.length === 0 ? <p className={styles.crmEmpty}>No lead data yet. Results will appear here after discovery.</p> : <div className={styles.crmBars}>{leadCategoryCounts.slice(0, 7).map(([category, count], index) => <div className={styles.crmBarRow} key={category}><span>{category.replace(/_/g, " ")}</span><div className={styles.crmBarTrack}><motion.i initial={{ width: reduceMotion ? `${(count / leads.length) * 100}%` : 0 }} animate={{ width: `${(count / leads.length) * 100}%` }} transition={{ duration: reduceMotion ? 0 : 0.65, delay: index * 0.05 }} /></div><strong>{count}</strong></div>)}</div>}
                   </section>
                   <section className={styles.crmCard} aria-labelledby="priority-tasks-title">
-                    <div className={styles.crmCardHeading}><div><h2 id="priority-tasks-title">Priority tasks</h2><p>Latest persisted task activity</p></div><button className={styles.crmIconButton} type="button" aria-label="Open all workflows" onClick={() => setActivePage("workflows")}><ArrowUpRight aria-hidden="true" /></button></div>
+                    <div className={styles.crmCardHeading}><div><h2 id="priority-tasks-title">Task timeline</h2><p>Latest task status, refreshed from SSE</p></div><button className={styles.crmIconButton} type="button" aria-label="Open all workflows" onClick={() => setActivePage("workflows")}><ArrowUpRight aria-hidden="true" /></button></div>
                     {recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history yet.</p> : <div className={styles.crmPriorityList}>{recentTasks.slice(0, 5).map((task) => <button className={styles.crmPriorityRow} type="button" key={task.id} onClick={() => { chooseTask(task.id); setActivePage("workflows"); }}><span className={styles.crmTaskGlyph}>{stateIcon(task.status)}</span><span><strong>{TASK_LABELS[task.task]}</strong><small>{displayTaskName(task.task)} · {formatDateTime(task.created_at)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span></button>)}</div>}
                   </section>
                 </div>
@@ -2317,7 +2412,7 @@ export function OfficeClient() {
 
             {(activePage === "leads" || activePage === "prospects") && (
               <>
-                <div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>{activePage === "leads" ? "DISCOVERED RECORDS" : "SAVED WORKSPACE"}</p><h1>{activePage === "leads" ? "Leads" : "Prospects"}</h1><p>{activePage === "leads" ? `${leads.length} real lead records` : `${prospects.length} saved prospects`}</p></div><div className={styles.crmActions}>{activePage === "prospects" && <button className={styles.crmSecondaryButton} type="button" onClick={() => setProspectFormOpen((open) => !open)} aria-expanded={prospectFormOpen}><Plus aria-hidden="true" />Add prospect</button>}<button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? void refreshLeads() : void refreshProspects()}><RefreshCw aria-hidden="true" />Refresh</button><button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? exportLeads("csv") : exportProspects("csv")}><Download aria-hidden="true" />Export CSV</button><button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? exportLeads("json") : exportProspects("json")}><Download aria-hidden="true" />JSON</button></div></div>
+                <div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>{activePage === "leads" ? "DISCOVERED RECORDS" : "SAVED WORKSPACE"}</p><h1>{activePage === "leads" ? "Leads" : "Clients"}</h1><p>{activePage === "leads" ? `${leads.length} real lead records` : `${realProspects.length} saved clients`}</p></div><div className={styles.crmActions}>{activePage === "prospects" && <button className={styles.crmSecondaryButton} type="button" onClick={() => setProspectFormOpen((open) => !open)} aria-expanded={prospectFormOpen}><Plus aria-hidden="true" />Add client</button>}<button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? void refreshLeads() : void refreshProspects()}><RefreshCw aria-hidden="true" />Refresh</button><button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? exportLeads("csv") : exportProspects("csv")}><Download aria-hidden="true" />Export CSV</button><button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? exportLeads("json") : exportProspects("json")}><Download aria-hidden="true" />JSON</button></div></div>
                 {activePage === "prospects" && prospectFormOpen && <form className={styles.crmCard} onSubmit={createProspect}><div className={styles.crmFormGrid}><label>Business<input name="name" required maxLength={120} /></label><label>Category<input name="category" required maxLength={80} /></label><label>City<input name="city" required maxLength={120} /></label><label>Email<input name="email" type="email" maxLength={254} /></label><label>Phone<input name="phone" maxLength={40} /></label><label>Website<input name="website_url" type="url" maxLength={2048} /></label></div><button className={styles.crmPrimaryButton} type="submit" disabled={prospectSaving}>{prospectSaving ? "Saving..." : "Save prospect"}</button></form>}
                 {(activePage === "leads" ? leadsError || leadActionError : prospectError || prospectActionError) && <div className={styles.crmError} role="alert">{activePage === "leads" ? leadsError || leadActionError : prospectError || prospectActionError}</div>}
                 {(activePage === "leads" ? leadFeedback : prospectFeedback) && <p className={styles.crmSuccess} role="status">{activePage === "leads" ? leadFeedback : prospectFeedback}</p>}
@@ -2329,9 +2424,12 @@ export function OfficeClient() {
                       <select id="crm-category-filter" className={styles.crmSelect} value={leadCategoryFilter} onChange={(event) => setLeadCategoryFilter(event.target.value)}><option value="all">All categories</option>{leadCategoryCounts.map(([category]) => <option key={category} value={category}>{category.replace(/_/g, " ")}</option>)}</select>
                       <label className={styles.srOnly} htmlFor="crm-lead-status-filter">Filter leads by status</label>
                       <select id="crm-lead-status-filter" className={styles.crmSelect} value={leadStatusFilter} onChange={(event) => setLeadStatusFilter(event.target.value)}><option value="all">All statuses</option>{Object.entries(LEAD_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+                      <label className={styles.srOnly} htmlFor="crm-lead-score-filter">Filter leads by minimum score</label>
+                      <select id="crm-lead-score-filter" className={styles.crmSelect} value={leadScoreMin} onChange={(event) => setLeadScoreMin(Number(event.target.value))}><option value={0}>Any score</option><option value={50}>Score 50+</option><option value={75}>Score 75+</option></select>
+                      <label className={styles.crmCheckFilter}><input type="checkbox" checked={leadEmailOnly} onChange={(event) => setLeadEmailOnly(event.target.checked)} />With email</label>
                     </> : <>
                       <label className={styles.srOnly} htmlFor="crm-prospect-category-filter">Filter prospects by category</label>
-                      <select id="crm-prospect-category-filter" className={styles.crmSelect} value={prospectCategoryFilter} onChange={(event) => setProspectCategoryFilter(event.target.value)}><option value="all">All categories</option>{Array.from(new Set(prospects.map((prospect) => prospect.category.trim().toLocaleLowerCase()))).sort().map((category) => <option key={category} value={category}>{category}</option>)}</select>
+                      <select id="crm-prospect-category-filter" className={styles.crmSelect} value={prospectCategoryFilter} onChange={(event) => setProspectCategoryFilter(event.target.value)}><option value="all">All categories</option>{Array.from(new Set(realProspects.map((prospect) => prospect.category.trim().toLocaleLowerCase()))).sort().map((category) => <option key={category} value={category}>{category}</option>)}</select>
                       <label className={styles.srOnly} htmlFor="crm-prospect-status-filter">Filter prospects by status</label>
                       <select id="crm-prospect-status-filter" className={styles.crmSelect} value={prospectStatusFilter} onChange={(event) => setProspectStatusFilter(event.target.value)}><option value="all">All statuses</option>{Object.entries(PROSPECT_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
                     </>}
@@ -2340,8 +2438,8 @@ export function OfficeClient() {
                     <p className={styles.crmRecordCount} aria-live="polite">Showing {filteredLeads.length} of {leads.length} leads</p>
                     {leadsLoading ? <p className={styles.crmEmpty}>Loading leads...</p> : filteredLeads.length === 0 ? <p className={styles.crmEmpty}>{leads.length ? "No leads match these filters." : "No lead data yet."}</p> : <div className={styles.crmTableWrap}><table className={styles.crmTable}><thead><tr><th>Business</th><th>Category</th><th>Location</th><th>Score</th><th>Email</th><th>Status</th></tr></thead><tbody>{filteredLeads.map((lead) => <tr key={`${lead.name}:${lead.email}`}><td><button className={styles.crmRecordLink} type="button" onClick={() => { setSelectedLeadName(lead.name); setDetailDrawerOpen(true); }}>{lead.name}</button><small>{lead.website || lead.phone || "No website or phone"}</small></td><td>{lead.category.replace(/_/g, " ")}</td><td>{lead.city}</td><td><div className={styles.crmScore}><span>{lead.score ?? "—"}</span><i><b style={{ width: `${Math.min(100, Math.max(0, lead.score ?? 0))}%` }} /></i></div></td><td>{lead.email || "—"}</td><td><span className={`${styles.crmStatus} ${styles[`crmStatus_${lead.status.replace(/-/g, "_")}`]}`}>{LEAD_STATUS_LABELS[lead.status]}</span></td></tr>)}</tbody></table></div>}
                   </> : <>
-                    <p className={styles.crmRecordCount} aria-live="polite">Showing {filteredProspects.length} of {prospects.length} prospects</p>
-                    {prospectLoading ? <p className={styles.crmEmpty}>Loading prospects...</p> : filteredProspects.length === 0 ? <p className={styles.crmEmpty}>{prospects.length ? "No prospects match these filters." : "No saved prospects yet."}</p> : <div className={styles.crmTableWrap}><table className={styles.crmTable}><thead><tr><th>Business</th><th>Category</th><th>City</th><th>Score</th><th>Email</th><th>Status</th></tr></thead><tbody>{filteredProspects.map((prospect) => <tr key={prospect.id}><td><button className={styles.crmRecordLink} type="button" onClick={() => { setSelectedProspectId(prospect.id); setDetailDrawerOpen(true); }}>{prospect.name}</button><small>{prospect.website || prospect.phone || "No website or phone"}</small></td><td>{prospect.category}</td><td>{prospect.city}</td><td><div className={styles.crmScore}><span>{prospect.score}</span><i><b style={{ width: `${Math.min(100, Math.max(0, prospect.score))}%` }} /></i></div></td><td>{prospect.email || "—"}</td><td><span className={`${styles.crmStatus} ${styles[`crmStatus_${prospect.status.replace(/-/g, "_")}`]}`}>{PROSPECT_STATUS_LABELS[prospect.status]}</span></td></tr>)}</tbody></table></div>}
+                    <p className={styles.crmRecordCount} aria-live="polite">Showing {filteredProspects.length} of {realProspects.length} clients</p>
+                    {prospectLoading ? <p className={styles.crmEmpty}>Loading clients...</p> : filteredProspects.length === 0 ? <p className={styles.crmEmpty}>{realProspects.length ? "No clients match these filters." : "No saved clients yet."}</p> : <div className={styles.crmTableWrap}><table className={styles.crmTable}><thead><tr><th>Business</th><th>Category</th><th>City</th><th>Score</th><th>Email</th><th>Status</th></tr></thead><tbody>{filteredProspects.map((prospect) => <tr key={prospect.id}><td><button className={styles.crmRecordLink} type="button" onClick={() => { setSelectedProspectId(prospect.id); setDetailDrawerOpen(true); }}>{prospect.name}</button><small>{prospect.website || prospect.phone || "No website or phone"}</small></td><td>{prospect.category}</td><td>{prospect.city}</td><td><div className={styles.crmScore}><span>{prospect.score}</span><i><b style={{ width: `${Math.min(100, Math.max(0, prospect.score))}%` }} /></i></div></td><td>{prospect.email || "—"}</td><td><span className={`${styles.crmStatus} ${styles[`crmStatus_${prospect.status.replace(/-/g, "_")}`]}`}>{PROSPECT_STATUS_LABELS[prospect.status]}</span></td></tr>)}</tbody></table></div>}
                   </>}
                 </section>
               </>
@@ -2369,6 +2467,23 @@ export function OfficeClient() {
             {activePage === "workflows" && <><div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>LIVE TASK ENGINE · {connectionLabel.toUpperCase()}</p><h1>Workflows</h1><p>Run a real stage and follow its status from SSE.</p></div><span className={styles.crmConnection}><i className={connection === "connected" ? styles.crmOnline : styles.crmWaiting} />{connectionLabel}</span></div><section className={styles.workflowPipeline}>{EMPLOYEES.map((employee, index) => { const latest = latestTasksByType.get(employee.task); const active = latest && (latest.status === "queued" || latest.status === "assigned" || latest.status === "running"); return <article className={styles.pipelineStep} key={employee.task}><span className={styles.pipelineIndex}>{String(index + 1).padStart(2, "0")}</span><div className={styles.pipelineInfo}><strong>{TASK_LABELS[employee.task]}</strong><small>{employee.name} · {latest ? STATUS_LABELS[latest.status] : "No runs yet"}</small></div><span className={`${styles.crmStatus} ${styles[`crmStatus_${latest?.status ?? "idle"}`]}`}>{latest ? STATUS_LABELS[latest.status] : "Idle"}</span><button className={styles.crmPrimaryButton} type="button" onClick={() => void runWorkflowTask(employee.task)} disabled={Boolean(active)}>{employee.task === "send" ? "Dry-run" : "Run"}</button>{index < EMPLOYEES.length - 1 && <ArrowUpRight className={styles.pipelineArrow} aria-hidden="true" />}</article>; })}</section><p className={styles.workflowSafety}><ShieldCheck aria-hidden="true" />Zainab&apos;s sender remains dry-run only and requires confirmation.</p><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Task history</h2><p>{tasks.length} recorded tasks</p></div></div>{recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history yet.</p> : <div className={styles.crmTaskHistory}>{recentTasks.slice(0, 25).map((task) => <button className={styles.crmHistoryRow} type="button" key={task.id} onClick={() => chooseTask(task.id)}><span><strong>{TASK_LABELS[task.task]}</strong><small>{formatDateTime(task.created_at)} · {task.id.slice(0, 8)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span>{task.error && <small className={styles.crmTaskError}>{task.error}</small>}</button>)}</div>}</section></>}
 
             {activePage === "analytics" && <><div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>REAL DATA ONLY</p><h1>Analytics</h1><p>Distribution from current lead records and persisted tasks.</p></div></div><div className={styles.crmAnalyticsGrid}><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Leads by category</h2><p>{leads.length} total records</p></div></div>{leadCategoryCounts.length === 0 ? <p className={styles.crmEmpty}>No lead data available.</p> : <div className={styles.crmBars}>{leadCategoryCounts.map(([category, count], index) => <div className={styles.crmBarRow} key={category}><span>{category.replace(/_/g, " ")}</span><div className={styles.crmBarTrack}><motion.i initial={reduceMotion ? false : { width: 0 }} animate={{ width: `${leads.length ? (count / leads.length) * 100 : 0}%` }} transition={{ duration: reduceMotion ? 0 : 0.6, delay: index * 0.035 }} /></div><strong>{count}</strong></div>)}</div>}</section><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Score distribution</h2><p>Leads with an available score</p></div></div>{!leads.some((lead) => lead.score !== null) ? <p className={styles.crmEmpty}>No score data available.</p> : <div className={styles.crmBars}>{scoreBuckets.map((bucket, index) => <div className={styles.crmBarRow} key={bucket.label}><span>{bucket.label}</span><div className={styles.crmBarTrack}><motion.i initial={reduceMotion ? false : { width: 0 }} animate={{ width: `${leads.filter((lead) => lead.score !== null).length ? bucket.count / leads.filter((lead) => lead.score !== null).length * 100 : 0}%` }} transition={{ duration: reduceMotion ? 0 : 0.6, delay: index * 0.06 }} /></div><strong>{bucket.count}</strong></div>)}</div>}</section></div><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Task history</h2><p>Latest persisted runs</p></div></div>{recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history available.</p> : <div className={styles.crmTaskHistory}>{recentTasks.slice(0, 20).map((task) => <div className={styles.crmHistoryRow} key={task.id}><span><strong>{TASK_LABELS[task.task]}</strong><small>{formatDateTime(task.created_at)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span></div>)}</div>}</section></>}
+
+            {activePage === "settings" && <>
+              <div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>WORKSPACE PREFERENCES</p><h1>Settings</h1><p>Appearance, backend connectivity, and operating safeguards.</p></div></div>
+              <section className={styles.crmCard}>
+                <div className={styles.crmCardHeading}><div><h2>Appearance</h2><p>Theme follows your system on first visit and is saved in this browser.</p></div></div>
+                <div className={styles.crmSettingRow}><div><strong>Color theme</strong><span>Current: {themeMounted ? resolvedTheme === "dark" ? "Dark" : "Light" : "Loading"}</span></div><button className={styles.crmSecondaryButton} type="button" onClick={toggleTheme} disabled={!themeMounted}><ThemeIcon aria-hidden="true" />Switch theme</button></div>
+              </section>
+              <section className={styles.crmCard}>
+                <div className={styles.crmCardHeading}><div><h2>Backend status</h2><p>Task execution and live updates are served by the local backend.</p></div></div>
+                <div className={styles.crmSettingRow}><div><strong>Local API</strong><span>{connectionLabel}</span></div><span className={styles.crmConnection}><i className={connection === "connected" ? styles.crmOnline : styles.crmWaiting} />{connectionLabel}</span></div>
+                <div className={styles.crmSettingRow}><div><strong>External integrations</strong><span>No external integration is configured in this workspace.</span></div><span className={styles.crmStatus}>Not configured</span></div>
+              </section>
+              <section className={styles.crmCard}>
+                <div className={styles.crmCardHeading}><div><h2>Safety</h2><p>Sending is dry-run only. No live-send path is available.</p></div></div>
+                <p className={styles.workflowSafety}><ShieldCheck aria-hidden="true" />Zainab can only queue the existing dry-run task, with confirmation.</p>
+              </section>
+            </>}
           </motion.section>
         </AnimatePresence>
       </main>
@@ -2377,7 +2492,37 @@ export function OfficeClient() {
         {NAV_ITEMS.map((item) => { const Icon = item.icon; return <button type="button" key={item.id} className={activePage === item.id ? styles.mobileTabActive : ""} onClick={() => { setActivePage(item.id); if (item.id === "inbox") setMobileInboxOpen(false); }} aria-current={activePage === item.id ? "page" : undefined}><Icon aria-hidden="true" /><span>{item.label}</span></button>; })}
       </nav>
 
-      {detailDrawerOpen && (activePage === "leads" ? selectedLead : selectedProspect) && <div className={styles.drawerBackdrop} role="presentation" onClick={() => setDetailDrawerOpen(false)}><aside className={styles.detailDrawer} role="dialog" aria-modal="true" aria-label={activePage === "leads" ? `${selectedLead?.name} lead details` : `${selectedProspect?.name} prospect details`} onClick={(event) => event.stopPropagation()}><div className={styles.drawerHeader}><div><p className={styles.crmEyebrow}>{activePage === "leads" ? "LEAD DETAILS" : "PROSPECT DETAILS"}</p><h2>{activePage === "leads" ? selectedLead?.name : selectedProspect?.name}</h2></div><button type="button" className={styles.crmIconButton} aria-label="Close details" onClick={() => setDetailDrawerOpen(false)}><ChevronLeft aria-hidden="true" /></button></div>{activePage === "leads" && selectedLead ? <><div className={styles.drawerDetails}><p><span>Category</span>{selectedLead.category.replace(/_/g, " ")}</p><p><span>Location</span>{selectedLead.city}</p><p><span>Email</span>{selectedLead.email || "Not available"}</p><p><span>Phone</span>{selectedLead.phone || "Not available"}</p><p><span>Website</span>{selectedLead.website || "Not available"}</p><p><span>Score</span>{selectedLead.score ?? "Not scored"}</p><p><span>Status</span>{LEAD_STATUS_LABELS[selectedLead.status]}</p></div><button className={styles.crmSecondaryButton} type="button" onClick={() => void optOutLead(selectedLead)} disabled={!selectedLead.email || selectedLead.status === "opted-out" || optingOutEmail === selectedLead.email}>{optingOutEmail === selectedLead.email ? "Saving opt-out..." : selectedLead.status === "opted-out" ? "Already opted out" : "Add email to opt-out list"}</button><PitchDraftEditor key={`drawer-lead-${selectedLead.name}`} leadName={selectedLead.name} email={selectedLead.email} initialSubject="" initialBody="" revision={pitchDraftRevision} onSaved={() => setPitchDraftRevision((revision) => revision + 1)} /></> : selectedProspect ? <><div className={styles.drawerDetails}><p><span>Category</span>{selectedProspect.category}</p><p><span>City</span>{selectedProspect.city}</p><p><span>Email</span>{selectedProspect.email || "Not available"}</p><p><span>Phone</span>{selectedProspect.phone || "Not available"}</p><p><span>Website</span>{selectedProspect.website || "Not available"}</p><p><span>Score</span>{selectedProspect.score}</p><p><span>Status</span>{PROSPECT_STATUS_LABELS[selectedProspect.status]}</p></div><PitchDraftEditor key={`drawer-prospect-${selectedProspect.name}`} leadName={selectedProspect.name} email={selectedProspect.email} initialSubject="" initialBody="" revision={pitchDraftRevision} onSaved={() => setPitchDraftRevision((revision) => revision + 1)} /></> : null}</aside></div>}
+      {detailDrawerOpen && (activePage === "leads" ? selectedLead : selectedProspect) && (
+        <div className={styles.drawerBackdrop} role="presentation" onClick={() => setDetailDrawerOpen(false)}>
+          <aside className={styles.detailDrawer} role="dialog" aria-modal="true" aria-label={activePage === "leads" ? `${selectedLead?.name} lead details` : `${selectedProspect?.name} client details`} onClick={(event) => event.stopPropagation()}>
+            <div className={styles.drawerHeader}>
+              <div><p className={styles.crmEyebrow}>{activePage === "leads" ? "LEAD DETAILS" : "CLIENT DETAILS"}</p><h2>{activePage === "leads" ? selectedLead?.name : selectedProspect?.name}</h2></div>
+              <button type="button" className={styles.crmIconButton} aria-label="Close details" onClick={() => setDetailDrawerOpen(false)}><ChevronLeft aria-hidden="true" /></button>
+            </div>
+            {activePage === "leads" && selectedLead ? (
+              <>
+                <div className={styles.drawerDetails}>
+                  <p><span>Category</span>{selectedLead.category.replace(/_/g, " ")}</p><p><span>Location</span>{selectedLead.city}</p><p><span>Email</span>{selectedLead.email || "Not available"}</p><p><span>Phone</span>{selectedLead.phone || "Not available"}</p><p><span>Website</span>{selectedLead.website || "Not available"}</p><p><span>Score</span>{selectedLead.score ?? "Not scored"}</p><p><span>Status</span>{LEAD_STATUS_LABELS[selectedLead.status]}</p>
+                </div>
+                <button className={styles.crmSecondaryButton} type="button" onClick={() => void optOutLead(selectedLead)} disabled={!selectedLead.email || selectedLead.status === "opted-out" || optingOutEmail === selectedLead.email}>{optingOutEmail === selectedLead.email ? "Saving opt-out..." : selectedLead.status === "opted-out" ? "Already opted out" : "Add email to opt-out list"}</button>
+                <PitchDraftEditor key={`drawer-lead-${selectedLead.name}`} leadName={selectedLead.name} email={selectedLead.email} initialSubject="" initialBody="" revision={pitchDraftRevision} onSaved={() => setPitchDraftRevision((revision) => revision + 1)} />
+              </>
+            ) : selectedProspect ? (
+              <>
+                <div className={styles.drawerDetails}>
+                  <p><span>Category</span>{selectedProspect.category}</p><p><span>City</span>{selectedProspect.city}</p><p><span>Email</span>{selectedProspect.email || "Not available"}</p><p><span>Phone</span>{selectedProspect.phone || "Not available"}</p><p><span>Website</span>{selectedProspect.website || "Not available"}</p><p><span>Score</span>{selectedProspect.score}</p>
+                  <label><span>Status</span><select className={styles.crmSelect} value={selectedProspect.status} disabled={updatingProspectId === selectedProspect.id} onChange={(event) => { if (isProspectStatus(event.target.value)) void updateProspectStatus(selectedProspect.id, event.target.value); }}>{Object.entries(PROSPECT_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                </div>
+                <section className={styles.crmClientHistory} aria-label="Client history">
+                  <h3>History</h3>
+                  {prospectActivityLoading ? <p className={styles.crmEmpty}>Loading recorded activity...</p> : prospectActivityError ? <p className={styles.crmError} role="alert">{prospectActivityError}</p> : prospectActivities.length > 0 ? <ol>{prospectActivities.map((activity) => <li key={activity.id}><strong>{prospectActivityLabel(activity)}</strong><time dateTime={activity.createdAt}>{formatDateTime(activity.createdAt)}</time></li>)}</ol> : <p className={styles.crmEmpty}>No client history has been recorded yet.</p>}
+                </section>
+                <PitchDraftEditor key={`drawer-prospect-${selectedProspect.name}`} leadName={selectedProspect.name} email={selectedProspect.email} initialSubject="" initialBody="" revision={pitchDraftRevision} onSaved={() => setPitchDraftRevision((revision) => revision + 1)} />
+              </>
+            ) : null}
+          </aside>
+        </div>
+      )}
 
       {false && (
         <>
