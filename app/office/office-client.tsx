@@ -2,30 +2,36 @@
 
 import {
   Activity,
+  ArrowLeft,
   ArrowUpRight,
+  Bell,
   Building2,
   CheckCircle2,
-  CircleHelp,
   Clock3,
-  Command,
+  ChevronLeft,
   Download,
+  Menu,
   Globe,
   Mail,
   MapPin,
   Phone,
   Plus,
+  Pencil,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
-  UserRound,
+  Sparkles,
+  LayoutDashboard,
+  ClipboardList,
+  MessageSquare,
   UsersRound,
-  Wifi,
   WifiOff,
   XCircle,
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import dynamic from "next/dynamic";
+import { AnimatePresence, motion, useMotionValue, useReducedMotion, useSpring, useTransform } from "framer-motion";
 import {
   FormEvent,
   useCallback,
@@ -36,10 +42,7 @@ import {
   useId,
 } from "react";
 import styles from "./office.module.css";
-
-const OfficeSpriteScene = dynamic(() => import("./office-sprite-scene"), {
-  ssr: false,
-});
+import { countLeadsByCategory, distributeLeadScores, summarizeWorkspace } from "@/lib/data";
 
 type TaskType = "discover" | "emails" | "score" | "pitch" | "import" | "send";
 type TaskStatus =
@@ -64,6 +67,7 @@ type OfficeTask = {
   completed_at: string | null;
   exit_code: number | null;
   error: string | null;
+  input?: Record<string, unknown>;
   result?: Record<string, unknown> | null;
 };
 
@@ -74,6 +78,37 @@ type OfficeEvent = {
   message: string;
   data: Record<string, unknown>;
   created_at: string;
+};
+
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  taskId?: string;
+  responseForTaskId?: string;
+};
+
+type EmployeeChats = Partial<Record<StaffId, ChatMessage[]>>;
+
+type PageId = "overview" | "leads" | "prospects" | "inbox" | "workflows" | "analytics";
+
+const NAV_ITEMS: Array<{ id: PageId; label: string; icon: typeof LayoutDashboard }> = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "leads", label: "Leads", icon: Building2 },
+  { id: "prospects", label: "Prospects", icon: UsersRound },
+  { id: "inbox", label: "Inbox", icon: MessageSquare },
+  { id: "workflows", label: "Workflows", icon: ClipboardList },
+  { id: "analytics", label: "Analytics", icon: Activity },
+];
+
+type PendingChatTask = {
+  staffId: StaffId;
+  task: TaskType;
+  city?: string;
+  category?: string;
+  leadName?: string;
+  messageId: string;
 };
 
 type ProspectStatus = "new" | "contacted" | "replied" | "opted-out" | "client";
@@ -148,6 +183,32 @@ const EMPLOYEES: Employee[] = [
   { task: "pitch", name: "Sara", role: "Pitch Writer Agent" },
   { task: "import", name: "Usman", role: "Importer Agent" },
   { task: "send", name: "Zainab", role: "Sender Agent" },
+];
+
+const CHAT_STORAGE_KEY = "ai-khan-employee-chats-v1";
+const CHAT_LIMIT_PER_EMPLOYEE = 200;
+const CATEGORY_COMMANDS: Array<{ category: string; patterns: RegExp[] }> = [
+  { category: "restaurant", patterns: [/\brestaurants?\b/i] },
+  { category: "cafe", patterns: [/\bcafes?\b/i, /\bcoffee shops?\b/i] },
+  { category: "fast_food", patterns: [/\bfast[\s-]?food\b/i] },
+  { category: "hotel", patterns: [/\bhotels?\b/i] },
+  { category: "clinic", patterns: [/\bclinics?\b/i, /\bdoctors?\b/i, /\bdentists?\b/i] },
+  { category: "pharmacy", patterns: [/\bpharmacies\b/i, /\bpharmacy\b/i] },
+  { category: "hospital", patterns: [/\bhospitals?\b/i] },
+  { category: "school", patterns: [/\bschools?\b/i] },
+  { category: "college", patterns: [/\bcolleges?\b/i, /\buniversities\b/i] },
+  { category: "gym", patterns: [/\bgyms?\b/i, /\bfitness centres?\b/i, /\bfitness centers?\b/i] },
+  { category: "beauty_salon", patterns: [/\bbeauty salons?\b/i, /\bsalons?\b/i] },
+  { category: "hairdresser", patterns: [/\bhairdressers?\b/i, /\bbarbers?\b/i] },
+  { category: "supermarket", patterns: [/\bsupermarkets?\b/i] },
+  { category: "shop", patterns: [/\bshops?\b/i] },
+  { category: "bakery", patterns: [/\bbakeries\b/i, /\bbakery\b/i] },
+  { category: "estate_agent", patterns: [/\breal estate\b/i, /\bestate agents?\b/i] },
+  { category: "car_repair", patterns: [/\bcar repairs?\b/i, /\bmechanics?\b/i] },
+  { category: "lawyer", patterns: [/\blawyers?\b/i, /\battorneys?\b/i] },
+  { category: "office", patterns: [/\boffices?\b/i] },
+  { category: "bank", patterns: [/\bbanks?\b/i] },
+  { category: "travel_agency", patterns: [/\btravel agencies\b/i, /\btravel agency\b/i] },
 ];
 
 type StaffId = "azhar" | "khan" | "ali" | "ayesha" | "hassan" | "sara" | "usman" | "zainab";
@@ -517,6 +578,94 @@ function parseTaskDetails(payload: unknown): OfficeTask {
     throw new Error("The office API returned invalid task details.");
   }
   return payload.task;
+}
+
+function classifyChatCommand(message: string): TaskType | null {
+  if (/\b(send|bhej|dry[\s-]?run|outreach)\b/i.test(message)) return "send";
+  if (/\b(pitch|proposal|draft|likh|write)\b/i.test(message)) return "pitch";
+  if (/\b(import|database|save to (?:the )?database)\b/i.test(message)) return "import";
+  if (/\b(score|scor|rank|rate|evaluate)\b/i.test(message)) return "score";
+  if (/\b(emails?|e-mails?|email addresses?|contact details?)\b/i.test(message)) {
+    return "emails";
+  }
+  if (
+    /\b(find|discover|search|dhoond|dhond|talash|nikaal|leads?)\b/i.test(message) ||
+    CATEGORY_COMMANDS.some(({ patterns }) => patterns.some((pattern) => pattern.test(message)))
+  ) {
+    return "discover";
+  }
+  return null;
+}
+
+function parseDiscoveryCommand(message: string): { city?: string; category?: string } {
+  const category = CATEGORY_COMMANDS.find(({ patterns }) =>
+    patterns.some((pattern) => pattern.test(message)),
+  )?.category;
+  const romanUrduCity = message.match(
+    /^\s*([A-Za-z][A-Za-z .'-]{0,50}?)\s+(?:ke|ki|ka)\s+/i,
+  )?.[1];
+  const englishCity = message.match(
+    /\b(?:in|from)\s+([A-Za-z][A-Za-z .'-]{0,50}?)(?=\s+(?:find|search|please|dhoond|dhond|karo|kar do)\b|$)/i,
+  )?.[1];
+  const city = (romanUrduCity ?? englishCity)?.trim();
+  return {
+    ...(city ? { city } : {}),
+    ...(category ? { category } : {}),
+  };
+}
+
+function isChatMessage(value: unknown): value is ChatMessage {
+  return isRecord(value) &&
+    typeof value.id === "string" &&
+    (value.role === "user" || value.role === "assistant") &&
+    typeof value.content === "string" &&
+    typeof value.createdAt === "string" &&
+    (value.taskId === undefined || typeof value.taskId === "string") &&
+    (value.responseForTaskId === undefined || typeof value.responseForTaskId === "string");
+}
+
+function parseEmployeeChats(value: unknown): EmployeeChats {
+  if (!isRecord(value)) throw new Error("Saved employee chat history is invalid.");
+  const validStaffIds: StaffId[] = [
+    "azhar", "khan", "ali", "ayesha", "hassan", "sara", "usman", "zainab",
+  ];
+  const chats: EmployeeChats = {};
+  for (const [staffId, messages] of Object.entries(value)) {
+    if (!validStaffIds.includes(staffId as StaffId) || !Array.isArray(messages)) {
+      throw new Error("Saved employee chat history is invalid.");
+    }
+    if (!messages.every(isChatMessage)) {
+      throw new Error("Saved employee chat contains an invalid message.");
+    }
+    chats[staffId as StaffId] = messages.slice(-CHAT_LIMIT_PER_EMPLOYEE);
+  }
+  return chats;
+}
+
+function taskResponseMessage(task: OfficeTask): string {
+  if (task.status !== "completed") {
+    return `${STATUS_LABELS[task.status]}: ${task.error || "The task did not complete successfully."}`;
+  }
+  const result = task.result;
+  if (!result) return "Task completed; the backend returned no structured result.";
+  if (task.task === "pitch") {
+    const subject = typeof result.subject === "string" ? result.subject : "";
+    const body = typeof result.body === "string" ? result.body : "";
+    return subject && body
+      ? `Pitch draft completed.\n\nSubject: ${subject}\n\n${body}`
+      : "Pitch task completed, but the backend result did not contain both a subject and body.";
+  }
+  if (task.task === "send") {
+    return result.dry_run === true
+      ? "Dry-run completed. No emails were sent."
+      : "The task completed, but the backend result did not confirm dry-run mode.";
+  }
+  const details = Object.entries(result)
+    .map(([key, value]) => `${key.replaceAll("_", " ")}: ${
+      typeof value === "string" ? value : JSON.stringify(value)
+    }`)
+    .join("\n");
+  return details ? `Task completed.\n${details}` : "Task completed with an empty result.";
 }
 
 async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
@@ -1193,34 +1342,58 @@ function PitchDraftEditor({
   );
 }
 
+function CountUp({ value }: { value: number }) {
+  const motionValue = useMotionValue(0);
+  const springValue = useSpring(motionValue, { stiffness: 70, damping: 20 });
+  const displayValue = useTransform(springValue, (current) => Math.round(current).toLocaleString());
+  const reduceMotion = useReducedMotion();
+
+  useEffect(() => {
+    motionValue.set(value);
+  }, [motionValue, value]);
+
+  return reduceMotion
+    ? <span>{value.toLocaleString()}</span>
+    : <motion.span>{displayValue}</motion.span>;
+}
+
 export function OfficeClient() {
+  const [activePage, setActivePage] = useState<PageId>("overview");
+  const [mobileInboxOpen, setMobileInboxOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [detailDrawerOpen, setDetailDrawerOpen] = useState(false);
+  const [editingPitchTaskId, setEditingPitchTaskId] = useState<string | null>(null);
+  const [chatReadThrough, setChatReadThrough] = useState<Partial<Record<StaffId, string>>>({});
   const [tasks, setTasks] = useState<OfficeTask[]>([]);
   const [events, setEvents] = useState<OfficeEvent[]>([]);
   const [prospects, setProspects] = useState<Prospect[]>([]);
   const [prospectActivities, setProspectActivities] = useState<ProspectActivity[]>([]);
   const [prospectActivityRevision, setProspectActivityRevision] = useState(0);
   const [leads, setLeads] = useState<Lead[]>([]);
-  const [selectedTask, setSelectedTask] = useState<TaskType>("discover");
-  const [leadName, setLeadName] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskDetail, setTaskDetail] = useState<OfficeTask | null>(null);
   const [selectedStaffId, setSelectedStaffId] = useState<StaffId>("khan");
+  const [employeeChats, setEmployeeChats] = useState<EmployeeChats>({});
+  const [chatDraft, setChatDraft] = useState("");
+  const [pendingChatTask, setPendingChatTask] = useState<PendingChatTask | null>(null);
+  const [chatSubmitting, setChatSubmitting] = useState(false);
+  const [chatStorageReady, setChatStorageReady] = useState(false);
+  const [chatStorageError, setChatStorageError] = useState("");
   const [hoveredStaffId, setHoveredStaffId] = useState<StaffId | null>(null);
   const [floorMode, setFloorMode] = useState<FloorMode>("desks");
   const [floorCue, setFloorCue] = useState<FloorCue | null>(null);
-  const [azharPosePlaceholder, setAzharPosePlaceholder] = useState(true);
+  const [azharPosePlaceholder] = useState(true);
   const [selectedProspectId, setSelectedProspectId] = useState<number | null>(null);
   const [selectedLeadName, setSelectedLeadName] = useState("");
   const [prospectSearch, setProspectSearch] = useState("");
   const [prospectStatusFilter, setProspectStatusFilter] = useState("all");
+  const [prospectCategoryFilter, setProspectCategoryFilter] = useState("all");
   const [leadSearch, setLeadSearch] = useState("");
   const [leadStatusFilter, setLeadStatusFilter] = useState("all");
   const [leadCategoryFilter, setLeadCategoryFilter] = useState("all");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
   const [backendError, setBackendError] = useState("");
-  const [submitError, setSubmitError] = useState("");
   const [prospectLoading, setProspectLoading] = useState(true);
   const [prospectActivityLoading, setProspectActivityLoading] = useState(false);
   const [prospectActivityError, setProspectActivityError] = useState("");
@@ -1242,33 +1415,28 @@ export function OfficeClient() {
   const floorCueTimerRef = useRef<number | null>(null);
   const floorCueSequenceRef = useRef(0);
   const floorCueEventsRef = useRef(new Set<string>());
+  const chatResponseRequestsRef = useRef(new Set<string>());
+  const reduceMotion = useReducedMotion();
 
   useEffect(() => {
-    const controller = new AbortController();
-    void fetch("/office/processed-pixel/manifest.json", { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error("Pixel pose manifest is unavailable.");
-        return response.json() as Promise<unknown>;
-      })
-      .then((payload) => {
-        if (!isRecord(payload) || !isRecord(payload.characters) ||
-            !isRecord(payload.characters.azhar) ||
-            !isRecord(payload.characters.azhar.dedicatedPoses)) {
-          throw new Error("Pixel pose manifest has no Azhar pose mapping.");
-        }
-        const azharPoses = payload.characters.azhar.dedicatedPoses;
-        const requiredPoses = ["sit", "stand", "angry", "success", "walk"];
-        setAzharPosePlaceholder(
-          !requiredPoses.every((pose) =>
-            isRecord(azharPoses[pose]) && azharPoses[pose].placeholder === false,
-          ),
-        );
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setAzharPosePlaceholder(true);
-      });
-    return () => controller.abort();
+    try {
+      const saved = window.localStorage.getItem(CHAT_STORAGE_KEY);
+      if (saved) setEmployeeChats(parseEmployeeChats(JSON.parse(saved)));
+      setChatStorageReady(true);
+    } catch {
+      setChatStorageError("Saved chat history could not be read; the stored data was left unchanged.");
+    }
   }, []);
+
+  useEffect(() => {
+    if (!chatStorageReady) return;
+    try {
+      window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(employeeChats));
+      setChatStorageError("");
+    } catch {
+      setChatStorageError("Chat history could not be saved in this browser.");
+    }
+  }, [employeeChats, chatStorageReady]);
 
   const showFloorCue = useCallback((cue: Omit<FloorCue, "sequence">) => {
     setFloorMode("desks");
@@ -1283,7 +1451,7 @@ export function OfficeClient() {
   const refreshProspects = useCallback(async () => {
     try {
       const latestProspects = parseProspectList(await requestJson("/api/prospects"));
-      setProspects(latestProspects);
+      setProspects(latestProspects.filter((prospect) => !prospect.isDemo));
       setProspectActivityRevision((revision) => revision + 1);
       setProspectError("");
     } catch (error) {
@@ -1443,6 +1611,70 @@ export function OfficeClient() {
     return () => controller.abort();
   }, [selectedTaskId, tasks]);
 
+  useEffect(() => {
+    const alreadyAnswered = new Set(
+      Object.values(employeeChats)
+        .flat()
+        .flatMap((message) => message?.responseForTaskId ? [message.responseForTaskId] : []),
+    );
+    for (const [staffId, messages] of Object.entries(employeeChats)) {
+      if (!messages) continue;
+      for (const message of messages) {
+        const taskId = message.taskId;
+        if (!taskId || alreadyAnswered.has(taskId) || chatResponseRequestsRef.current.has(taskId)) {
+          continue;
+        }
+        const listedTask = tasks.find((task) => task.id === taskId);
+        if (!listedTask || !TERMINAL_STATUSES.has(listedTask.status)) continue;
+        chatResponseRequestsRef.current.add(taskId);
+        void requestJson(`/api/office/tasks/${encodeURIComponent(taskId)}`)
+          .then((payload) => {
+            const completedTask = parseTaskDetails(payload);
+            const response = taskResponseMessage(completedTask);
+            setEmployeeChats((current) => {
+              const chat = current[staffId as StaffId] ?? [];
+              if (chat.some((item) => item.responseForTaskId === taskId)) return current;
+              return {
+                ...current,
+                [staffId]: [
+                  ...chat.map((item) => item.taskId === taskId ? { ...item, taskId: undefined } : item),
+                  {
+                    id: crypto.randomUUID(),
+                    role: "assistant",
+                    content: response,
+                    createdAt: new Date().toISOString(),
+                    taskId,
+                    responseForTaskId: taskId,
+                  },
+                ].slice(-CHAT_LIMIT_PER_EMPLOYEE),
+              };
+            });
+          })
+          .catch((error: unknown) => {
+            setEmployeeChats((current) => {
+              const chat = current[staffId as StaffId] ?? [];
+              if (chat.some((item) => item.responseForTaskId === taskId)) return current;
+              return {
+                ...current,
+                [staffId]: [
+                  ...chat,
+                  {
+                    id: crypto.randomUUID(),
+                    role: "assistant",
+                    content: `Could not retrieve the real task result: ${
+                      error instanceof Error ? error.message : "Office request failed."
+                    }`,
+                    createdAt: new Date().toISOString(),
+                    responseForTaskId: taskId,
+                  },
+                ].slice(-CHAT_LIMIT_PER_EMPLOYEE),
+              };
+            });
+          });
+      }
+    }
+  }, [employeeChats, tasks]);
+
   const recentTasks = useMemo(
     () => [...tasks].sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at)),
     [tasks],
@@ -1507,6 +1739,9 @@ export function OfficeClient() {
   const displayedStaffHistory = displayedStaff.task
     ? recentTasks.filter((task) => task.task === displayedStaff.task).slice(0, 5)
     : recentTasks.slice(0, 5);
+  const chatStaff = OFFICE_STAFF.find((staff) => staff.id === selectedStaffId) ??
+    OFFICE_STAFF.find((staff) => staff.id === "khan")!;
+  const activeChatMessages = chatStaff ? employeeChats[chatStaff.id] ?? [] : [];
 
   function chooseTask(taskId: string) {
     selectedTaskIdRef.current = taskId;
@@ -1516,31 +1751,246 @@ export function OfficeClient() {
   function chooseStaff(staffId: StaffId) {
     setSelectedStaffId(staffId);
     setHoveredStaffId(null);
+    setChatDraft("");
+    if (staffId !== "azhar") {
+      setActivePage("inbox");
+      setMobileInboxOpen(true);
+      const latestMessage = employeeChats[staffId]?.at(-1)?.createdAt;
+      if (latestMessage) {
+        setChatReadThrough((current) => ({ ...current, [staffId]: latestMessage }));
+      }
+    }
   }
 
-  async function submitTask(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSubmitting(true);
-    setSubmitError("");
+  useEffect(() => {
+    if (activePage !== "inbox" || !mobileInboxOpen) return;
+    const messages = employeeChats[selectedStaffId] ?? [];
+    const latestMessage = messages[messages.length - 1]?.createdAt;
+    if (latestMessage) {
+      setChatReadThrough((current) => ({ ...current, [selectedStaffId]: latestMessage }));
+    }
+  }, [activePage, employeeChats, mobileInboxOpen, selectedStaffId]);
+
+  function appendChatMessage(staffId: StaffId, message: ChatMessage) {
+    setEmployeeChats((current) => ({
+      ...current,
+      [staffId]: [...(current[staffId] ?? []), message].slice(-CHAT_LIMIT_PER_EMPLOYEE),
+    }));
+  }
+
+  function updateChatMessage(
+    staffId: StaffId,
+    messageId: string,
+    update: Partial<ChatMessage>,
+  ) {
+    setEmployeeChats((current) => ({
+      ...current,
+      [staffId]: (current[staffId] ?? []).map((message) =>
+        message.id === messageId ? { ...message, ...update } : message,
+      ),
+    }));
+  }
+
+  async function submitChatTask(pending: PendingChatTask) {
+    setChatSubmitting(true);
     try {
-      const body: { task: TaskType; lead_name?: string } = { task: selectedTask };
-      if (selectedTask === "pitch" && leadName.trim()) body.lead_name = leadName.trim();
-      const result = await requestJson("/api/office/tasks", {
+      const body: {
+        task: TaskType;
+        lead_name?: string;
+        city?: string;
+        category?: string;
+      } = { task: pending.task };
+      if (pending.task === "pitch" && pending.leadName) {
+        body.lead_name = pending.leadName;
+      }
+      if (pending.task === "discover") {
+        if (pending.city) body.city = pending.city;
+        if (pending.category) body.category = pending.category;
+      }
+      const payload = await requestJson("/api/office/tasks", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Desk": "1",
-        },
+        headers: { "Content-Type": "application/json", "X-Desk": "1" },
         body: JSON.stringify(body),
       });
-      const task = parseTaskDetails(result);
+      const task = parseTaskDetails(payload);
+      updateChatMessage(pending.staffId, pending.messageId, { taskId: task.id });
       setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
       chooseTask(task.id);
       void refreshSnapshot();
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "Task submission failed.");
+      appendChatMessage(pending.staffId, {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: error instanceof Error ? error.message : "The task could not be submitted.",
+        createdAt: new Date().toISOString(),
+      });
     } finally {
-      setSubmitting(false);
+      setChatSubmitting(false);
+    }
+  }
+
+  async function submitEmployeeChat(event: FormEvent<HTMLFormElement>, staffOverride?: StaffId) {
+    event.preventDefault();
+    const message = chatDraft.trim();
+    if (!message || chatSubmitting || pendingChatTask) return;
+    const staffId = staffOverride ?? selectedStaffId;
+    const userMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: message,
+      createdAt: new Date().toISOString(),
+    };
+    appendChatMessage(staffId, userMessage);
+    setChatDraft("");
+
+    if (staffId === "khan" && /\b(completed|done|finished|complete|mukammal|ho chuke|ho gaya)\b/i.test(message)) {
+      const completed = recentTasks.filter((task) => task.status === "completed").slice(0, 10);
+      appendChatMessage("khan", {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: completed.length
+          ? `Completed tasks:\n${completed.map((task) => `- ${TASK_LABELS[task.task]}: ${task.id.slice(0, 8)} · ${formatDateTime(task.completed_at)}`).join("\n")}`
+          : "Koi completed task abhi recorded nahi hai.",
+        createdAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const task = classifyChatCommand(message);
+    if (!task) {
+      appendChatMessage(staffId, {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: staffId === "khan"
+          ? "Apna task clear likhein, jaise Lahore ke clinics find karo ya leads ke emails nikalo."
+          : "Yeh mera kaam nahi, Khan ya sahi employee se kahein.",
+        createdAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const staff = OFFICE_STAFF.find((item) => item.id === staffId);
+    if (staffId !== "khan" && staff?.task !== task) {
+      appendChatMessage(staffId, {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "Yeh mera kaam nahi, Khan ya sahi employee se kahein.",
+        createdAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    let targetStaffId = staffId;
+    let targetMessageId = userMessage.id;
+    if (staffId === "khan") {
+      const employee = OFFICE_STAFF.find((item) => item.task === task);
+      if (!employee) {
+        appendChatMessage("khan", {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: "Yeh mera kaam nahi, Khan ya sahi employee se kahein.",
+          createdAt: new Date().toISOString(),
+        });
+        return;
+      }
+      targetStaffId = employee.id;
+      const targetMessage: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: "user",
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+      targetMessageId = targetMessage.id;
+      appendChatMessage(employee.id, targetMessage);
+      appendChatMessage("khan", {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `${employee.name} ko task route kiya. Result uski private chat mein aaye ga.`,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const discovery = task === "discover" ? parseDiscoveryCommand(message) : {};
+    const pending: PendingChatTask = {
+      staffId: targetStaffId,
+      task,
+      messageId: targetMessageId,
+      ...(discovery.city ? { city: discovery.city } : {}),
+      ...(discovery.category ? { category: discovery.category } : {}),
+      ...(task === "pitch" && selectedLeadName.trim()
+        ? { leadName: selectedLeadName.trim() }
+        : {}),
+    };
+    if (task === "send") {
+      setPendingChatTask(pending);
+      chooseStaff(targetStaffId);
+      appendChatMessage(targetStaffId, {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: "Zainab ka sirf dry-run chalega; koi email send nahi hogi. Task queue karne ki tasdeeq karein.",
+        createdAt: new Date().toISOString(),
+      });
+      return;
+    }
+    await submitChatTask(pending);
+  }
+
+  function confirmChatTask() {
+    if (!pendingChatTask || chatSubmitting) return;
+    const pending = pendingChatTask;
+    setPendingChatTask(null);
+    void submitChatTask(pending);
+  }
+
+  function cancelChatTask() {
+    if (!pendingChatTask) return;
+    appendChatMessage(pendingChatTask.staffId, {
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content: "The dry-run task was not submitted.",
+      createdAt: new Date().toISOString(),
+    });
+    setPendingChatTask(null);
+  }
+
+  async function runWorkflowTask(taskType: TaskType) {
+    if (taskType === "send" && !window.confirm("Queue Zainab's dry-run? No email will be sent.")) {
+      return;
+    }
+    const employee = OFFICE_STAFF.find((staff) => staff.task === taskType);
+    if (!employee) return;
+    const chatMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: `Workflow run requested: ${TASK_LABELS[taskType]}.`,
+      createdAt: new Date().toISOString(),
+    };
+    appendChatMessage(employee.id, chatMessage);
+    try {
+      const body: { task: TaskType; lead_name?: string } = { task: taskType };
+      if (taskType === "pitch" && selectedLeadName.trim()) {
+        body.lead_name = selectedLeadName.trim();
+      }
+      const payload = await requestJson("/api/office/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Desk": "1" },
+        body: JSON.stringify(body),
+      });
+      const task = parseTaskDetails(payload);
+      updateChatMessage(employee.id, chatMessage.id, { taskId: task.id });
+      setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
+      chooseTask(task.id);
+      setBackendError("");
+      void refreshSnapshot();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not queue workflow task.";
+      appendChatMessage(employee.id, {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: message,
+        createdAt: new Date().toISOString(),
+      });
+      setBackendError(message);
     }
   }
 
@@ -1553,9 +2003,10 @@ export function OfficeClient() {
           .toLocaleLowerCase()
           .includes(query);
       return matchesQuery &&
-        (prospectStatusFilter === "all" || prospect.status === prospectStatusFilter);
+        (prospectStatusFilter === "all" || prospect.status === prospectStatusFilter) &&
+        (prospectCategoryFilter === "all" || prospect.category.trim().toLocaleLowerCase() === prospectCategoryFilter);
     });
-  }, [prospects, prospectSearch, prospectStatusFilter]);
+  }, [prospects, prospectSearch, prospectStatusFilter, prospectCategoryFilter]);
 
   const selectedProspect = filteredProspects.find(
     (prospect) => prospect.id === selectedProspectId,
@@ -1590,14 +2041,7 @@ export function OfficeClient() {
     return () => controller.abort();
   }, [selectedProspectActivityId, prospectActivityRevision]);
 
-  const leadCategoryCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const lead of leads) {
-      const category = lead.category.trim().toLocaleLowerCase() || "other";
-      counts.set(category, (counts.get(category) ?? 0) + 1);
-    }
-    return Array.from(counts.entries()).sort(([left], [right]) => left.localeCompare(right));
-  }, [leads]);
+  const leadCategoryCounts = countLeadsByCategory(leads);
 
   const filteredLeads = useMemo(() => {
     const query = leadSearch.trim().toLocaleLowerCase();
@@ -1691,7 +2135,7 @@ export function OfficeClient() {
     const columns: Array<[keyof Prospect, string]> = [
       ["name", "Business"], ["category", "Category"], ["city", "City"],
       ["email", "Email"], ["phone", "Phone"], ["website", "Website"],
-      ["score", "Score"], ["status", "Status"], ["isDemo", "Demo record"],
+      ["score", "Score"], ["status", "Status"],
       ["createdAt", "Created at"], ["updatedAt", "Updated at"],
     ];
     const rows = [
@@ -1767,7 +2211,8 @@ export function OfficeClient() {
     }
   }
 
-  const selectedDetail = taskDetail?.id === selectedTaskId ? taskDetail : null;
+  const selectedDetail = (taskDetail?.id === selectedTaskId ? taskDetail : null) ??
+    ({} as OfficeTask);
   const taskPitch = selectedDetail?.task === "pitch" &&
     isRecord(selectedDetail.result) &&
     typeof selectedDetail.result.name === "string" &&
@@ -1778,179 +2223,259 @@ export function OfficeClient() {
         subject: selectedDetail.result.subject,
         body: selectedDetail.result.body,
       }
-    : null;
+    : { name: "", subject: "", body: "" };
   const connectionLabel = {
     connecting: "Connecting",
     connected: "Backend connected",
     reconnecting: "Reconnecting",
   }[connection];
+  const workspaceSummary = summarizeWorkspace(leads, prospects.length, tasks);
+  const overviewStats = [
+    { label: "Total leads", value: workspaceSummary.totalLeads, icon: Building2 },
+    { label: "With email", value: workspaceSummary.leadsWithEmail, icon: Mail },
+    { label: "Good leads · 75+", value: workspaceSummary.goodLeads, icon: CheckCircle2 },
+    { label: "Ready to send", value: workspaceSummary.readyToSend, icon: Send },
+    { label: "Tasks done / failed", value: `${workspaceSummary.tasksDone} / ${workspaceSummary.tasksFailed}`, icon: Activity },
+  ];
+  const scoreBuckets = distributeLeadScores(leads);
 
   return (
-    <main className={styles.office}>
-      <header className={styles.topbar}>
-        <Link className={styles.brand} href="/office" aria-label="AI Khan Command Center">
-          <Image
-            className={styles.brandLogo}
-            src="/brand/ai-khan-mark.png"
-            alt=""
-            width={806}
-            height={513}
-            priority
-          />
-          <span className={styles.brandText}>
-            <strong>AI KHAN</strong>
-            <small>COMMAND CENTER</small>
-          </span>
+    <div className={styles.crmApp}>
+      <header className={styles.crmHeader}>
+        <Link className={styles.crmBrand} href="/" aria-label="AI Khan Lead Workspace">
+          <Image src="/brand/logo.png" alt="" width={806} height={512} priority />
+          <span><strong>AI KHAN</strong><small>LEAD WORKSPACE</small></span>
         </Link>
-        <div className={styles.topbarRight}>
-          <span className={styles.localBadge}><ShieldCheck aria-hidden="true" /> Local workspace</span>
-          <span
-            className={`${styles.connectionBadge} ${
-              connection === "connected" ? styles.connectionOnline : styles.connectionWaiting
-            }`}
-            role="status"
-            aria-live="polite"
-          >
-            {connection === "connected"
-              ? <Wifi aria-hidden="true" />
-              : <WifiOff aria-hidden="true" />}
-            {connectionLabel}
-          </span>
+        <nav className={styles.topNav} aria-label="Main navigation">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button className={`${styles.topNavItem} ${activePage === item.id ? styles.topNavItemActive : ""}`} type="button" key={item.id} onClick={() => { setActivePage(item.id); setMobileMenuOpen(false); }} aria-current={activePage === item.id ? "page" : undefined}>
+                {activePage === item.id && <motion.i className={styles.topNavIndicator} layoutId="crm-active-pill" transition={{ type: "spring", stiffness: 360, damping: 32 }} />}
+                <Icon aria-hidden="true" /><span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+        <div className={styles.crmHeaderActions}>
+          <span className={styles.crmConnection} role="status" aria-live="polite"><i className={connection === "connected" ? styles.crmOnline : styles.crmWaiting} />{connectionLabel}</span>
+          <button className={styles.crmIconButton} type="button" aria-label="Open workflows and task alerts" title="Task alerts" onClick={() => setActivePage("workflows")}>
+            <Bell aria-hidden="true" />
+            {tasks.some((task) => task.status === "failed") && <i className={styles.notificationDot} />}
+          </button>
+          <button className={`${styles.crmIconButton} ${styles.mobileMenuButton}`} type="button" aria-label="Open navigation menu" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen((open) => !open)}>
+            <Menu aria-hidden="true" />
+          </button>
         </div>
       </header>
 
-      <div className={styles.content}>
-        <section className={styles.pageIntro}>
-          <div>
-            <p className={styles.eyebrow}>OPERATIONS FLOOR <span>•</span> PHASE 2</p>
-            <h1>Good work starts with a clear brief.</h1>
-            <p className={styles.introCopy}>
-              Assign an approved task to the team. Status and activity come directly from the local Python task engine.
-            </p>
-          </div>
-          <button
-            className={styles.refreshButton}
-            type="button"
-            onClick={() => void refreshSnapshot()}
-            aria-label="Refresh task history"
+      {mobileMenuOpen && (
+        <nav className={styles.crmMobileMenu} aria-label="Mobile navigation">
+          {NAV_ITEMS.map((item) => <button type="button" key={item.id} onClick={() => { setActivePage(item.id); setMobileMenuOpen(false); }}>{item.label}</button>)}
+        </nav>
+      )}
+
+      <main className={styles.crmMain}>
+        {backendError && <div className={styles.crmError} role="alert"><WifiOff aria-hidden="true" />{backendError}</div>}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.section
+            className={styles.crmPage}
+            key={activePage}
+            initial={reduceMotion ? false : { opacity: 0, y: 9 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduceMotion ? undefined : { opacity: 0, y: -5 }}
+            transition={{ duration: reduceMotion ? 0 : 0.2 }}
           >
-            <RefreshCw aria-hidden="true" />
-            Refresh
+            {activePage === "overview" && (
+              <>
+                <div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>YOUR WORKSPACE</p><h1>Overview</h1><p>Lead activity and task execution, in one place.</p></div><button className={styles.crmSecondaryButton} type="button" onClick={() => void refreshSnapshot()}><RefreshCw aria-hidden="true" />Refresh</button></div>
+                <div className={styles.crmStatGrid}>
+                  {overviewStats.map((stat, index) => {
+                    const Icon = stat.icon;
+                    return <motion.article className={styles.crmStatCard} key={stat.label} initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: reduceMotion ? 0 : index * 0.045 }}><div><span>{stat.label}</span><Icon aria-hidden="true" /></div><strong>{leadsLoading || loading ? "—" : typeof stat.value === "number" ? <CountUp value={stat.value} /> : stat.value}</strong></motion.article>;
+                  })}
+                </div>
+                <div className={styles.crmOverviewGrid}>
+                  <section className={styles.crmCard} aria-labelledby="overview-category-title">
+                    <div className={styles.crmCardHeading}><div><h2 id="overview-category-title">Leads by category</h2><p>Current lead records</p></div><button className={styles.textButton} type="button" onClick={() => setActivePage("analytics")}>View analytics <ArrowUpRight aria-hidden="true" /></button></div>
+                    {leadCategoryCounts.length === 0 ? <p className={styles.crmEmpty}>No lead data yet. Results will appear here after discovery.</p> : <div className={styles.crmBars}>{leadCategoryCounts.slice(0, 7).map(([category, count], index) => <div className={styles.crmBarRow} key={category}><span>{category.replace(/_/g, " ")}</span><div className={styles.crmBarTrack}><motion.i initial={{ width: reduceMotion ? `${(count / leads.length) * 100}%` : 0 }} animate={{ width: `${(count / leads.length) * 100}%` }} transition={{ duration: reduceMotion ? 0 : 0.65, delay: index * 0.05 }} /></div><strong>{count}</strong></div>)}</div>}
+                  </section>
+                  <section className={styles.crmCard} aria-labelledby="priority-tasks-title">
+                    <div className={styles.crmCardHeading}><div><h2 id="priority-tasks-title">Priority tasks</h2><p>Latest persisted task activity</p></div><button className={styles.crmIconButton} type="button" aria-label="Open all workflows" onClick={() => setActivePage("workflows")}><ArrowUpRight aria-hidden="true" /></button></div>
+                    {recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history yet.</p> : <div className={styles.crmPriorityList}>{recentTasks.slice(0, 5).map((task) => <button className={styles.crmPriorityRow} type="button" key={task.id} onClick={() => { chooseTask(task.id); setActivePage("workflows"); }}><span className={styles.crmTaskGlyph}>{stateIcon(task.status)}</span><span><strong>{TASK_LABELS[task.task]}</strong><small>{displayTaskName(task.task)} · {formatDateTime(task.created_at)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span></button>)}</div>}
+                  </section>
+                </div>
+                <section className={styles.crmKhanCard} aria-labelledby="khan-box-title">
+                  <div className={styles.khanMark}><Sparkles aria-hidden="true" /></div>
+                  <div className={styles.khanBoxContent}><p className={styles.crmEyebrow}>KHAN · AI OPERATIONS MANAGER</p><h2 id="khan-box-title">What should we work on?</h2><p>English or Roman Urdu. Commands are routed to the matching task runner.</p>
+                    <form className={styles.khanPrompt} onSubmit={(event) => void submitEmployeeChat(event, "khan")}><label className={styles.srOnly} htmlFor="overview-khan-command">Khan se kaho</label><input id="overview-khan-command" value={chatDraft} onFocus={() => setSelectedStaffId("khan")} onChange={(event) => setChatDraft(event.target.value)} placeholder="Khan se kaho... e.g. Lahore ke clinics find karo" disabled={chatSubmitting || pendingChatTask !== null} /><button className={styles.crmPrimaryButton} type="submit" disabled={chatSubmitting || pendingChatTask !== null || !chatDraft.trim()}><Send aria-hidden="true" />{chatSubmitting ? "Queueing..." : "Send to Khan"}</button></form>
+                    {pendingChatTask && <div className={styles.crmConfirmRow}><span>Zainab will run a dry-run only. No email will be sent.</span><button className={styles.crmPrimaryButton} type="button" onClick={confirmChatTask} disabled={chatSubmitting}>Confirm dry-run</button><button className={styles.crmSecondaryButton} type="button" onClick={cancelChatTask}>Cancel</button></div>}
+                  </div>
+                </section>
+              </>
+            )}
+
+            {(activePage === "leads" || activePage === "prospects") && (
+              <>
+                <div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>{activePage === "leads" ? "DISCOVERED RECORDS" : "SAVED WORKSPACE"}</p><h1>{activePage === "leads" ? "Leads" : "Prospects"}</h1><p>{activePage === "leads" ? `${leads.length} real lead records` : `${prospects.length} saved prospects`}</p></div><div className={styles.crmActions}>{activePage === "prospects" && <button className={styles.crmSecondaryButton} type="button" onClick={() => setProspectFormOpen((open) => !open)} aria-expanded={prospectFormOpen}><Plus aria-hidden="true" />Add prospect</button>}<button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? void refreshLeads() : void refreshProspects()}><RefreshCw aria-hidden="true" />Refresh</button><button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? exportLeads("csv") : exportProspects("csv")}><Download aria-hidden="true" />Export CSV</button><button className={styles.crmSecondaryButton} type="button" onClick={() => activePage === "leads" ? exportLeads("json") : exportProspects("json")}><Download aria-hidden="true" />JSON</button></div></div>
+                {activePage === "prospects" && prospectFormOpen && <form className={styles.crmCard} onSubmit={createProspect}><div className={styles.crmFormGrid}><label>Business<input name="name" required maxLength={120} /></label><label>Category<input name="category" required maxLength={80} /></label><label>City<input name="city" required maxLength={120} /></label><label>Email<input name="email" type="email" maxLength={254} /></label><label>Phone<input name="phone" maxLength={40} /></label><label>Website<input name="website_url" type="url" maxLength={2048} /></label></div><button className={styles.crmPrimaryButton} type="submit" disabled={prospectSaving}>{prospectSaving ? "Saving..." : "Save prospect"}</button></form>}
+                {(activePage === "leads" ? leadsError || leadActionError : prospectError || prospectActionError) && <div className={styles.crmError} role="alert">{activePage === "leads" ? leadsError || leadActionError : prospectError || prospectActionError}</div>}
+                {(activePage === "leads" ? leadFeedback : prospectFeedback) && <p className={styles.crmSuccess} role="status">{activePage === "leads" ? leadFeedback : prospectFeedback}</p>}
+                <section className={styles.crmCard} aria-label={activePage === "leads" ? "Lead table" : "Prospect table"}>
+                  <div className={styles.crmTableTools}>
+                    <label className={styles.crmSearch}><Search aria-hidden="true" /><span className={styles.srOnly}>Search records</span><input value={activePage === "leads" ? leadSearch : prospectSearch} onChange={(event) => activePage === "leads" ? setLeadSearch(event.target.value) : setProspectSearch(event.target.value)} placeholder="Search name, category, city, email..." /></label>
+                    {activePage === "leads" ? <>
+                      <label className={styles.srOnly} htmlFor="crm-category-filter">Filter leads by category</label>
+                      <select id="crm-category-filter" className={styles.crmSelect} value={leadCategoryFilter} onChange={(event) => setLeadCategoryFilter(event.target.value)}><option value="all">All categories</option>{leadCategoryCounts.map(([category]) => <option key={category} value={category}>{category.replace(/_/g, " ")}</option>)}</select>
+                      <label className={styles.srOnly} htmlFor="crm-lead-status-filter">Filter leads by status</label>
+                      <select id="crm-lead-status-filter" className={styles.crmSelect} value={leadStatusFilter} onChange={(event) => setLeadStatusFilter(event.target.value)}><option value="all">All statuses</option>{Object.entries(LEAD_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+                    </> : <>
+                      <label className={styles.srOnly} htmlFor="crm-prospect-category-filter">Filter prospects by category</label>
+                      <select id="crm-prospect-category-filter" className={styles.crmSelect} value={prospectCategoryFilter} onChange={(event) => setProspectCategoryFilter(event.target.value)}><option value="all">All categories</option>{Array.from(new Set(prospects.map((prospect) => prospect.category.trim().toLocaleLowerCase()))).sort().map((category) => <option key={category} value={category}>{category}</option>)}</select>
+                      <label className={styles.srOnly} htmlFor="crm-prospect-status-filter">Filter prospects by status</label>
+                      <select id="crm-prospect-status-filter" className={styles.crmSelect} value={prospectStatusFilter} onChange={(event) => setProspectStatusFilter(event.target.value)}><option value="all">All statuses</option>{Object.entries(PROSPECT_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+                    </>}
+                  </div>
+                  {activePage === "leads" ? <>
+                    <p className={styles.crmRecordCount} aria-live="polite">Showing {filteredLeads.length} of {leads.length} leads</p>
+                    {leadsLoading ? <p className={styles.crmEmpty}>Loading leads...</p> : filteredLeads.length === 0 ? <p className={styles.crmEmpty}>{leads.length ? "No leads match these filters." : "No lead data yet."}</p> : <div className={styles.crmTableWrap}><table className={styles.crmTable}><thead><tr><th>Business</th><th>Category</th><th>Location</th><th>Score</th><th>Email</th><th>Status</th></tr></thead><tbody>{filteredLeads.map((lead) => <tr key={`${lead.name}:${lead.email}`}><td><button className={styles.crmRecordLink} type="button" onClick={() => { setSelectedLeadName(lead.name); setDetailDrawerOpen(true); }}>{lead.name}</button><small>{lead.website || lead.phone || "No website or phone"}</small></td><td>{lead.category.replace(/_/g, " ")}</td><td>{lead.city}</td><td><div className={styles.crmScore}><span>{lead.score ?? "—"}</span><i><b style={{ width: `${Math.min(100, Math.max(0, lead.score ?? 0))}%` }} /></i></div></td><td>{lead.email || "—"}</td><td><span className={`${styles.crmStatus} ${styles[`crmStatus_${lead.status.replace(/-/g, "_")}`]}`}>{LEAD_STATUS_LABELS[lead.status]}</span></td></tr>)}</tbody></table></div>}
+                  </> : <>
+                    <p className={styles.crmRecordCount} aria-live="polite">Showing {filteredProspects.length} of {prospects.length} prospects</p>
+                    {prospectLoading ? <p className={styles.crmEmpty}>Loading prospects...</p> : filteredProspects.length === 0 ? <p className={styles.crmEmpty}>{prospects.length ? "No prospects match these filters." : "No saved prospects yet."}</p> : <div className={styles.crmTableWrap}><table className={styles.crmTable}><thead><tr><th>Business</th><th>Category</th><th>City</th><th>Score</th><th>Email</th><th>Status</th></tr></thead><tbody>{filteredProspects.map((prospect) => <tr key={prospect.id}><td><button className={styles.crmRecordLink} type="button" onClick={() => { setSelectedProspectId(prospect.id); setDetailDrawerOpen(true); }}>{prospect.name}</button><small>{prospect.website || prospect.phone || "No website or phone"}</small></td><td>{prospect.category}</td><td>{prospect.city}</td><td><div className={styles.crmScore}><span>{prospect.score}</span><i><b style={{ width: `${Math.min(100, Math.max(0, prospect.score))}%` }} /></i></div></td><td>{prospect.email || "—"}</td><td><span className={`${styles.crmStatus} ${styles[`crmStatus_${prospect.status.replace(/-/g, "_")}`]}`}>{PROSPECT_STATUS_LABELS[prospect.status]}</span></td></tr>)}</tbody></table></div>}
+                  </>}
+                </section>
+              </>
+            )}
+
+            {activePage === "inbox" && chatStaff && (
+              <section className={`${styles.inboxLayout} ${mobileInboxOpen ? styles.inboxMobileChat : ""}`} aria-label="Employee inbox">
+                <aside className={styles.inboxListPanel} aria-label="All messages"><div className={styles.inboxHeading}><div><p className={styles.crmEyebrow}>TEAM CONVERSATIONS</p><h1>All messages</h1></div><span>{Object.values(employeeChats).reduce((total, items) => total + (items?.length ?? 0), 0)}</span></div>
+                  <div className={styles.employeeList}>{[OFFICE_STAFF.find((staff) => staff.id === "khan")!, ...OFFICE_STAFF.filter((staff) => staff.task)].map((staff) => { const messages = employeeChats[staff.id] ?? []; const last = messages[messages.length - 1]; const lastRead = chatReadThrough[staff.id]; const unread = messages.filter((message) => message.role === "assistant" && (!lastRead || message.createdAt > lastRead)).length; return <button className={`${styles.employeeListItem} ${selectedStaffId === staff.id ? styles.employeeListItemActive : ""}`} type="button" key={staff.id} onClick={() => chooseStaff(staff.id)}><span className={styles.employeeAvatar}>{staff.name.slice(0, 1)}</span><span className={styles.employeeListCopy}><strong>{staff.name}</strong><small>{last?.content ?? staff.title}</small></span><span className={styles.employeeListMeta}>{unread > 0 && <i>{unread}</i>}<time>{last ? formatTime(last.createdAt) : ""}</time></span></button>; })}</div>
+                </aside>
+                <section className={styles.inboxChatPanel} aria-label={`${chatStaff.name} chat`}>
+                  <header className={styles.inboxChatHeader}><button className={styles.inboxBack} type="button" onClick={() => setMobileInboxOpen(false)} aria-label="Back to all messages"><ArrowLeft aria-hidden="true" /></button><span className={styles.employeeAvatar}>{chatStaff.name.slice(0, 1)}</span><div><strong>{chatStaff.name}</strong><small>{chatStaff.id === "khan" ? "AI Operations Manager · routes tasks" : chatStaff.title}</small></div><span className={styles.crmConnection}><i className={connection === "connected" ? styles.crmOnline : styles.crmWaiting} />{connection === "connected" ? "Connected" : "Waiting"}</span></header>
+                  {chatStorageError && <p className={styles.crmError} role="alert">{chatStorageError}</p>}
+                  <div className={styles.inboxMessages} role="log" aria-label={`${chatStaff.name} conversation`} aria-live="polite" aria-relevant="additions text" tabIndex={0}>
+                    {(employeeChats[chatStaff.id] ?? []).length === 0 ? <div className={styles.inboxEmpty}><span className={styles.khanMark}><Sparkles aria-hidden="true" /></span><strong>{chatStaff.id === "khan" ? "Start with Khan" : `Message ${chatStaff.name}`}</strong><p>{chatStaff.id === "khan" ? "Try: Lahore ke clinics find karo" : `Send a command for ${chatStaff.name}'s task role.`}</p></div> : (employeeChats[chatStaff.id] ?? []).map((message) => { const linkedTask = message.taskId ? tasks.find((task) => task.id === message.taskId) : null; const result = linkedTask?.result; const smartReply = linkedTask?.task === "pitch" && linkedTask.status === "completed" && typeof result?.subject === "string" && typeof result?.body === "string"; const pending = linkedTask && (linkedTask.status === "queued" || linkedTask.status === "assigned" || linkedTask.status === "running"); return <motion.article className={`${styles.inboxMessage} ${message.role === "user" ? styles.inboxUserMessage : styles.inboxAgentMessage}`} key={message.id} initial={reduceMotion ? false : { opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}><span className={styles.inboxMessageAuthor}>{message.role === "user" ? "You" : chatStaff.name}{message.createdAt && <time>{formatTime(message.createdAt)}</time>}</span>{smartReply ? <div className={styles.smartReply}><div className={styles.smartReplyTitle}><Sparkles aria-hidden="true" /><strong>Smart Reply</strong><span>Real task result</span></div><p className={styles.smartReplySubject}>{String(result?.subject)}</p><p className={styles.smartReplyBody}>{String(result?.body)}</p><div className={styles.smartReplyActions}><button type="button" className={styles.crmSecondaryButton} onClick={() => setEditingPitchTaskId((current) => current === linkedTask.id ? null : linkedTask.id)}><Pencil aria-hidden="true" />{editingPitchTaskId === linkedTask.id ? "Close editor" : "Edit"}</button><button type="button" className={styles.crmSecondaryButton} onClick={() => void runWorkflowTask("pitch")}><RefreshCw aria-hidden="true" />Regenerate</button></div>{editingPitchTaskId === linkedTask.id && <PitchDraftEditor key={`inbox-pitch-${linkedTask.id}`} leadName={typeof result?.name === "string" ? result.name : linkedTask.lead_name || "Lead"} email="" initialSubject={String(result?.subject)} initialBody={String(result?.body)} sourceTaskId={linkedTask.id} revision={pitchDraftRevision} onSaved={() => setPitchDraftRevision((revision) => revision + 1)} />}</div> : <p>{message.content}</p>}{linkedTask && <span className={`${styles.crmStatus} ${styles[`crmStatus_${linkedTask.status}`]}`}>{TASK_LABELS[linkedTask.task]} · {STATUS_LABELS[linkedTask.status]}</span>}{pending && <div className={styles.typingIndicator} role="status"><i /><i /><i />{STATUS_LABELS[linkedTask.status]}...</div>}</motion.article>; })}
+                  </div>
+                  {chatStaff.task === "pitch" && latestTasksByType.get("pitch") && ["queued", "assigned", "running"].includes(latestTasksByType.get("pitch")!.status) && <div className={styles.smartReplySkeleton} role="status" aria-label="Sara is preparing a pitch draft"><span><Sparkles aria-hidden="true" />Smart Reply · Preparing from task data</span><i /><i /><i /></div>}
+                  {pendingChatTask?.staffId === chatStaff.id && <div className={styles.inboxConfirm}><p>Zainab will only run the dry-run. No email will be sent.</p><button className={styles.crmPrimaryButton} type="button" onClick={confirmChatTask} disabled={chatSubmitting}>Confirm dry-run</button><button className={styles.crmSecondaryButton} type="button" onClick={cancelChatTask}>Cancel</button></div>}
+                  {chatStaff.id === "zainab" && <p className={styles.inboxSafety}><ShieldCheck aria-hidden="true" />Dry-run only. No live-send path exists.</p>}
+                  <form className={styles.inboxComposer} onSubmit={submitEmployeeChat}><label className={styles.srOnly} htmlFor="inbox-message">Message {chatStaff.name}</label><textarea id="inbox-message" value={chatDraft} onChange={(event) => setChatDraft(event.target.value)} placeholder={chatStaff.id === "khan" ? "Khan se kaho... / Ask Khan anything" : `Message ${chatStaff.name} in English or Roman Urdu`} rows={2} maxLength={1000} disabled={chatSubmitting || pendingChatTask !== null} /><button className={styles.crmPrimaryButton} type="submit" aria-label={`Send message to ${chatStaff.name}`} disabled={chatSubmitting || pendingChatTask !== null || !chatDraft.trim()}><Send aria-hidden="true" />Send</button></form>
+                </section>
+              </section>
+            )}
+
+            {activePage === "workflows" && <><div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>LIVE TASK ENGINE · {connectionLabel.toUpperCase()}</p><h1>Workflows</h1><p>Run a real stage and follow its status from SSE.</p></div><span className={styles.crmConnection}><i className={connection === "connected" ? styles.crmOnline : styles.crmWaiting} />{connectionLabel}</span></div><section className={styles.workflowPipeline}>{EMPLOYEES.map((employee, index) => { const latest = latestTasksByType.get(employee.task); const active = latest && (latest.status === "queued" || latest.status === "assigned" || latest.status === "running"); return <article className={styles.pipelineStep} key={employee.task}><span className={styles.pipelineIndex}>{String(index + 1).padStart(2, "0")}</span><div className={styles.pipelineInfo}><strong>{TASK_LABELS[employee.task]}</strong><small>{employee.name} · {latest ? STATUS_LABELS[latest.status] : "No runs yet"}</small></div><span className={`${styles.crmStatus} ${styles[`crmStatus_${latest?.status ?? "idle"}`]}`}>{latest ? STATUS_LABELS[latest.status] : "Idle"}</span><button className={styles.crmPrimaryButton} type="button" onClick={() => void runWorkflowTask(employee.task)} disabled={Boolean(active)}>{employee.task === "send" ? "Dry-run" : "Run"}</button>{index < EMPLOYEES.length - 1 && <ArrowUpRight className={styles.pipelineArrow} aria-hidden="true" />}</article>; })}</section><p className={styles.workflowSafety}><ShieldCheck aria-hidden="true" />Zainab&apos;s sender remains dry-run only and requires confirmation.</p><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Task history</h2><p>{tasks.length} recorded tasks</p></div></div>{recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history yet.</p> : <div className={styles.crmTaskHistory}>{recentTasks.slice(0, 25).map((task) => <button className={styles.crmHistoryRow} type="button" key={task.id} onClick={() => chooseTask(task.id)}><span><strong>{TASK_LABELS[task.task]}</strong><small>{formatDateTime(task.created_at)} · {task.id.slice(0, 8)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span>{task.error && <small className={styles.crmTaskError}>{task.error}</small>}</button>)}</div>}</section></>}
+
+            {activePage === "analytics" && <><div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>REAL DATA ONLY</p><h1>Analytics</h1><p>Distribution from current lead records and persisted tasks.</p></div></div><div className={styles.crmAnalyticsGrid}><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Leads by category</h2><p>{leads.length} total records</p></div></div>{leadCategoryCounts.length === 0 ? <p className={styles.crmEmpty}>No lead data available.</p> : <div className={styles.crmBars}>{leadCategoryCounts.map(([category, count], index) => <div className={styles.crmBarRow} key={category}><span>{category.replace(/_/g, " ")}</span><div className={styles.crmBarTrack}><motion.i initial={reduceMotion ? false : { width: 0 }} animate={{ width: `${leads.length ? (count / leads.length) * 100 : 0}%` }} transition={{ duration: reduceMotion ? 0 : 0.6, delay: index * 0.035 }} /></div><strong>{count}</strong></div>)}</div>}</section><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Score distribution</h2><p>Leads with an available score</p></div></div>{!leads.some((lead) => lead.score !== null) ? <p className={styles.crmEmpty}>No score data available.</p> : <div className={styles.crmBars}>{scoreBuckets.map((bucket, index) => <div className={styles.crmBarRow} key={bucket.label}><span>{bucket.label}</span><div className={styles.crmBarTrack}><motion.i initial={reduceMotion ? false : { width: 0 }} animate={{ width: `${leads.filter((lead) => lead.score !== null).length ? bucket.count / leads.filter((lead) => lead.score !== null).length * 100 : 0}%` }} transition={{ duration: reduceMotion ? 0 : 0.6, delay: index * 0.06 }} /></div><strong>{bucket.count}</strong></div>)}</div>}</section></div><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Task history</h2><p>Latest persisted runs</p></div></div>{recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history available.</p> : <div className={styles.crmTaskHistory}>{recentTasks.slice(0, 20).map((task) => <div className={styles.crmHistoryRow} key={task.id}><span><strong>{TASK_LABELS[task.task]}</strong><small>{formatDateTime(task.created_at)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span></div>)}</div>}</section></>}
+          </motion.section>
+        </AnimatePresence>
+      </main>
+
+      <nav className={styles.mobileBottomNav} aria-label="Mobile navigation">
+        {NAV_ITEMS.map((item) => { const Icon = item.icon; return <button type="button" key={item.id} className={activePage === item.id ? styles.mobileTabActive : ""} onClick={() => { setActivePage(item.id); if (item.id === "inbox") setMobileInboxOpen(false); }} aria-current={activePage === item.id ? "page" : undefined}><Icon aria-hidden="true" /><span>{item.label}</span></button>; })}
+      </nav>
+
+      {detailDrawerOpen && (activePage === "leads" ? selectedLead : selectedProspect) && <div className={styles.drawerBackdrop} role="presentation" onClick={() => setDetailDrawerOpen(false)}><aside className={styles.detailDrawer} role="dialog" aria-modal="true" aria-label={activePage === "leads" ? `${selectedLead?.name} lead details` : `${selectedProspect?.name} prospect details`} onClick={(event) => event.stopPropagation()}><div className={styles.drawerHeader}><div><p className={styles.crmEyebrow}>{activePage === "leads" ? "LEAD DETAILS" : "PROSPECT DETAILS"}</p><h2>{activePage === "leads" ? selectedLead?.name : selectedProspect?.name}</h2></div><button type="button" className={styles.crmIconButton} aria-label="Close details" onClick={() => setDetailDrawerOpen(false)}><ChevronLeft aria-hidden="true" /></button></div>{activePage === "leads" && selectedLead ? <><div className={styles.drawerDetails}><p><span>Category</span>{selectedLead.category.replace(/_/g, " ")}</p><p><span>Location</span>{selectedLead.city}</p><p><span>Email</span>{selectedLead.email || "Not available"}</p><p><span>Phone</span>{selectedLead.phone || "Not available"}</p><p><span>Website</span>{selectedLead.website || "Not available"}</p><p><span>Score</span>{selectedLead.score ?? "Not scored"}</p><p><span>Status</span>{LEAD_STATUS_LABELS[selectedLead.status]}</p></div><button className={styles.crmSecondaryButton} type="button" onClick={() => void optOutLead(selectedLead)} disabled={!selectedLead.email || selectedLead.status === "opted-out" || optingOutEmail === selectedLead.email}>{optingOutEmail === selectedLead.email ? "Saving opt-out..." : selectedLead.status === "opted-out" ? "Already opted out" : "Add email to opt-out list"}</button><PitchDraftEditor key={`drawer-lead-${selectedLead.name}`} leadName={selectedLead.name} email={selectedLead.email} initialSubject="" initialBody="" revision={pitchDraftRevision} onSaved={() => setPitchDraftRevision((revision) => revision + 1)} /></> : selectedProspect ? <><div className={styles.drawerDetails}><p><span>Category</span>{selectedProspect.category}</p><p><span>City</span>{selectedProspect.city}</p><p><span>Email</span>{selectedProspect.email || "Not available"}</p><p><span>Phone</span>{selectedProspect.phone || "Not available"}</p><p><span>Website</span>{selectedProspect.website || "Not available"}</p><p><span>Score</span>{selectedProspect.score}</p><p><span>Status</span>{PROSPECT_STATUS_LABELS[selectedProspect.status]}</p></div><PitchDraftEditor key={`drawer-prospect-${selectedProspect.name}`} leadName={selectedProspect.name} email={selectedProspect.email} initialSubject="" initialBody="" revision={pitchDraftRevision} onSaved={() => setPitchDraftRevision((revision) => revision + 1)} /></> : null}</aside></div>}
+
+      {false && (
+        <>
+      <header className={styles.topbar}>
+        <div className={styles.topbarSearch}>
+          <Search aria-hidden="true" />
+          <label className={styles.srOnly} htmlFor="workspace-search">Search leads</label>
+          <input
+            id="workspace-search"
+            value={leadSearch}
+            onChange={(event) => setLeadSearch(event.target.value)}
+            onFocus={() => setActivePage("leads")}
+            placeholder="Search leads, prospects..."
+          />
+          <kbd>⌘ K</kbd>
+        </div>
+        <div className={styles.topbarRight}>
+          <span className={styles.connectionBadge} role="status" aria-live="polite">
+            <span className={connection === "connected" ? styles.onlineDot : styles.waitingDot} />
+            {connectionLabel}
+          </span>
+          <button
+            className={styles.notificationButton}
+            type="button"
+            aria-label="Open task notifications"
+            title="Task notifications"
+            onClick={() => setActivePage("workflows")}
+          >
+            <Bell aria-hidden="true" />
+            {tasks.some((task) => task.status === "failed") && <span aria-label="Failed tasks" />}
           </button>
-        </section>
+        </div>
+      </header>
 
-        {backendError && (
-          <div className={styles.errorBanner} role="alert">
-            <WifiOff aria-hidden="true" />
-            <div>
-              <strong>Office backend unavailable</strong>
-              <p>{backendError}</p>
-            </div>
-          </div>
-        )}
+      <div className={styles.dashboardShell}>
+        <aside className={styles.sidebar} aria-label="Primary navigation">
+          <Link className={styles.sidebarBrand} href="/" aria-label="AI Khan Lead Workspace">
+            <span className={styles.sidebarBrandMark}>AK</span>
+            <span><strong>AI KHAN</strong><small>LEAD WORKSPACE</small></span>
+          </Link>
+          <nav>
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`${styles.navItem} ${activePage === item.id ? styles.navItemActive : ""}`}
+                  onClick={() => setActivePage(item.id)}
+                  aria-current={activePage === item.id ? "page" : undefined}
+                >
+                  <Icon aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
 
-        <section className={styles.commandGrid} aria-label="Team leadership and task dispatch">
-          <div className={styles.leadershipPanel}>
-            <div className={styles.sectionHeading}>
-              <div>
-                <p className={styles.kicker}>LEADERSHIP</p>
-                <h2>The office</h2>
-              </div>
-              <span className={styles.liveLabel}><span /> Local-first</span>
-            </div>
-            <div className={styles.leaderRow}>
-              <div className={`${styles.leaderCard} ${styles.bossCard}`}>
-                <span className={styles.leaderAvatar}><UserRound aria-hidden="true" /></span>
-                <div>
-                  <span className={styles.leaderTitle}>BOSS</span>
-                  <strong>Azhar</strong>
-                  <small>Final decision-maker</small>
-                </div>
-                <ArrowUpRight className={styles.leaderArrow} aria-hidden="true" />
-              </div>
-              <div className={styles.leaderConnector} aria-hidden="true">→</div>
-              <div className={`${styles.leaderCard} ${styles.managerCard}`}>
-                <span className={styles.leaderAvatar}><Command aria-hidden="true" /></span>
-                <div>
-                  <span className={styles.leaderTitle}>SENIOR MANAGER</span>
-                  <strong>Khan</strong>
-                  <small>Routes work to the team</small>
-                </div>
-                <ArrowUpRight className={styles.leaderArrow} aria-hidden="true" />
-              </div>
-            </div>
-            <div className={styles.currentTask} aria-live="polite">
-              <span className={styles.currentIcon}>{activeTask ? stateIcon(activeTask.status) : <CircleHelp aria-hidden="true" />}</span>
-              <div className={styles.currentCopy}>
-                <span className={styles.kicker}>CURRENT TASK</span>
-                <strong>{activeTask ? TASK_LABELS[activeTask.task] : "No task in progress"}</strong>
-                <small>
-                  {activeTask
-                    ? `${displayTaskName(activeTask.task)} · submitted ${formatTime(activeTask.created_at)}`
-                    : "The team is ready for an approved task."}
-                </small>
-              </div>
-              {activeTask && (
-                <span className={`${styles.statusPill} ${STATUS_CLASSES[activeTask.status]}`}>
-                  {STATUS_LABELS[activeTask.status]}
-                </span>
-              )}
-            </div>
-          </div>
+        <div className={styles.mainColumn}>
+          <div className={styles.content}>
+            {activePage === "overview" && (
+              <>
+                <section className={styles.overviewHero} aria-labelledby="overview-page-title">
+                  <div>
+                    <p className={styles.eyebrow}>AI KHAN · LEAD WORKSPACE</p>
+                    <h1 id="overview-page-title">Good morning, welcome back</h1>
+                    <p>Here is the latest from your leads and task engine.</p>
+                  </div>
+                  <button
+                    className={styles.refreshButton}
+                    type="button"
+                    onClick={() => void refreshSnapshot()}
+                    aria-label="Refresh task history"
+                  >
+                    <RefreshCw aria-hidden="true" /> Refresh
+                  </button>
+                </section>
+                {backendError && (
+                  <div className={styles.errorBanner} role="alert">
+                    <WifiOff aria-hidden="true" />
+                    <div><strong>Office backend unavailable</strong><p>{backendError}</p></div>
+                  </div>
+                )}
 
-          <section className={styles.dispatchPanel} aria-labelledby="dispatch-title">
-            <div className={styles.sectionHeading}>
-              <div>
-                <p className={styles.kicker}>TASK DISPATCH</p>
-                <h2 id="dispatch-title">Give Khan a task</h2>
-              </div>
-              <span className={styles.dispatchIcon}><Command aria-hidden="true" /></span>
-            </div>
-            <form onSubmit={submitTask}>
-              <label className={styles.fieldLabel} htmlFor="task-select">Approved task</label>
-              <select
-                className={styles.select}
-                id="task-select"
-                value={selectedTask}
-                onChange={(event) => setSelectedTask(event.target.value as TaskType)}
-              >
-                {EMPLOYEES.map((employee) => (
-                  <option key={employee.task} value={employee.task}>
-                    {employee.name} — {TASK_LABELS[employee.task]}
-                    {employee.task === "send" ? " (dry-run only)" : ""}
-                  </option>
-                ))}
-              </select>
-              {selectedTask === "pitch" && (
-                <>
-                  <label className={styles.fieldLabel} htmlFor="lead-name">Lead name <span>Optional</span></label>
-                  <input
-                    className={styles.input}
-                    id="lead-name"
-                    value={leadName}
-                    onChange={(event) => setLeadName(event.target.value)}
-                    maxLength={120}
-                    placeholder="Use the next available lead"
-                  />
-                </>
-              )}
-              {selectedTask === "send" && (
-                <p className={styles.safetyNote}>
-                  <ShieldCheck aria-hidden="true" />
-                  Sender is dry-run only here. No email will be sent.
-                </p>
-              )}
-              {submitError && <p className={styles.formError} role="alert">{submitError}</p>}
-              <button className={styles.submitButton} type="submit" disabled={submitting}>
-                <span>{submitting ? "Submitting…" : "Submit task"}</span>
-                <ArrowUpRight aria-hidden="true" />
-              </button>
-              <p className={styles.dispatchFootnote}>Tasks enter the persistent queue and run one at a time.</p>
-            </form>
-          </section>
-        </section>
+                <section className={styles.statGrid} aria-label="Live workspace totals">
+                  {overviewStats.map((stat) => {
+                    const Icon = stat.icon;
+                    return (
+                      <article className={styles.statCard} key={stat.label}>
+                        <div><span>{stat.label}</span><Icon aria-hidden="true" /></div>
+                        <strong>{stat.value}</strong>
+                      </article>
+                    );
+                  })}
+                </section>
 
-        <section className={styles.teamSection} aria-labelledby="team-title">
+        <section className={styles.teamSection} aria-hidden="true" style={{ display: "none" }} aria-labelledby="team-title">
           <div className={styles.sectionHeading}>
             <div>
               <p className={styles.kicker}>THE OFFICE</p>
@@ -1963,30 +2488,6 @@ export function OfficeClient() {
               Azhar is temporarily shown with an Ali pose until all five owner-provided Azhar poses are processed.
             </p>
           )}
-          <div className={styles.officeFloorViewport} aria-label="Office floor. Scroll horizontally on small screens.">
-            <OfficeSpriteScene
-              tasks={tasks}
-              staff={OFFICE_STAFF}
-              selectedStaffId={selectedStaffId}
-              onSelectStaff={chooseStaff}
-              onHoverStaff={setHoveredStaffId}
-              connection={connection}
-              floorMode={floorMode}
-              floorCue={floorCue}
-              azharPlaceholder={azharPosePlaceholder}
-              fallback={
-                <LegacyOfficeFloor
-                  tasks={tasks}
-                  selectedStaffId={selectedStaffId}
-                  onSelectStaff={chooseStaff}
-                  onHoverStaff={setHoveredStaffId}
-                  connection={connection}
-                  floorMode={floorMode}
-                  floorCue={floorCue}
-                />
-              }
-            />
-          </div>
           <aside className={styles.staffDetail} aria-live="polite" aria-label={`${displayedStaff.name} details`}>
             <div className={styles.staffDetailHeading}>
               <div>
@@ -1996,7 +2497,7 @@ export function OfficeClient() {
               </div>
               <span className={`${styles.statusPill} ${
                 displayedStaffStatusTask
-                  ? STATUS_CLASSES[displayedStaffStatusTask.status]
+                  ? STATUS_CLASSES[displayedStaffStatusTask!.status]
                   : styles.statusIdle
               }`}>
                 {displayedStaffStatus}
@@ -2038,6 +2539,111 @@ export function OfficeClient() {
               </div>
             </div>
           </aside>
+          {chatStaff && (
+            <section className={styles.employeeChat} aria-labelledby="employee-chat-title">
+              <div className={styles.employeeChatHeading}>
+                <div>
+                  <p className={styles.kicker}>PRIVATE EMPLOYEE CHAT</p>
+                  <h3 id="employee-chat-title">
+                    {chatStaff.id === "khan" ? "Khan · General chat" : `${chatStaff.name} · ${chatStaff.title}`}
+                  </h3>
+                </div>
+                <span className={styles.chatPersistence}>Saved in this browser</span>
+              </div>
+              {chatStorageError && <p className={styles.chatError} role="alert">{chatStorageError}</p>}
+              <div
+                className={styles.employeeChatHistory}
+                role="log"
+                aria-label={`${chatStaff.name} conversation`}
+                aria-live="polite"
+                aria-relevant="additions text"
+                tabIndex={0}
+              >
+                {activeChatMessages.length === 0 ? (
+                  <p className={styles.employeeChatEmpty}>
+                    {chatStaff.id === "khan"
+                      ? "Khan routes clear commands to the right employee."
+                      : `Send a task for ${chatStaff.name}'s role to begin.`}
+                  </p>
+                ) : activeChatMessages.map((message) => {
+                  const linkedTask = message.taskId
+                    ? tasks.find((task) => task.id === message.taskId)
+                    : null;
+                  return (
+                    <article
+                      className={`${styles.chatMessage} ${
+                        message.role === "user" ? styles.chatMessageUser : styles.chatMessageAssistant
+                      }`}
+                      key={message.id}
+                    >
+                      <span className={styles.chatMessageRole}>
+                        {message.role === "user" ? "Azhar" : chatStaff.name}
+                      </span>
+                      <p>{message.content}</p>
+                      {linkedTask && (
+                        <span
+                          className={`${styles.statusPill} ${STATUS_CLASSES[linkedTask.status]}`}
+                          aria-label={`Task status: ${STATUS_LABELS[linkedTask.status]}`}
+                        >
+                          {TASK_LABELS[linkedTask.task]} · {STATUS_LABELS[linkedTask.status]}
+                        </span>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+              {pendingChatTask?.staffId === chatStaff.id && (
+                <div className={styles.chatConfirmation} role="group" aria-label="Confirm dry-run task">
+                  <button
+                    type="button"
+                    className={styles.workspacePrimaryButton}
+                    onClick={confirmChatTask}
+                    disabled={chatSubmitting}
+                  >
+                    Confirm dry-run
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.workspaceButton}
+                    onClick={cancelChatTask}
+                    disabled={chatSubmitting}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {chatStaff.id === "zainab" && (
+                <p className={styles.chatSafetyNote}>
+                  Sender is dry-run only. Confirmation queues no live email.
+                </p>
+              )}
+              <form className={styles.employeeChatForm} onSubmit={submitEmployeeChat}>
+                <label className={styles.srOnly} htmlFor="employee-chat-message">
+                  Message {chatStaff.name}
+                </label>
+                <textarea
+                  id="employee-chat-message"
+                  value={chatDraft}
+                  onChange={(event) => setChatDraft(event.target.value)}
+                  placeholder={chatStaff.id === "khan"
+                    ? "e.g. Lahore ke clinics find karo"
+                    : "Type a task for this employee"}
+                  rows={2}
+                  maxLength={1000}
+                  disabled={chatSubmitting || pendingChatTask !== null}
+                />
+                <button
+                  className={styles.chatSendButton}
+                  type="submit"
+                  disabled={chatSubmitting || pendingChatTask !== null || !chatDraft.trim()}
+                  aria-label={`Send message to ${chatStaff.name}`}
+                >
+                  <Send aria-hidden="true" />
+                  {chatSubmitting ? "Queueing…" : "Send"}
+                </button>
+              </form>
+            </section>
+          )}
         </section>
 
         <section className={styles.lowerGrid} aria-label="Task history and activity">
@@ -2122,6 +2728,10 @@ export function OfficeClient() {
           </section>
         </section>
 
+              </>
+            )}
+
+            {activePage === "prospects" && (
         <section className={styles.workspaceSection} aria-labelledby="prospects-title">
           <div className={styles.sectionHeading}>
             <div>
@@ -2274,7 +2884,7 @@ export function OfficeClient() {
                         <span className={styles.recordIdentity}>
                           <Building2 aria-hidden="true" />
                           <span>
-                            <strong>{prospect.name}{prospect.isDemo && <small>DEMO</small>}</strong>
+                            <strong>{prospect.name}</strong>
                             <span>{prospect.category} · {prospect.city}</span>
                           </span>
                         </span>
@@ -2319,11 +2929,6 @@ export function OfficeClient() {
                       <span>{selectedProspect.category} · {selectedProspect.city}</span>
                     </div>
                   </div>
-                  {selectedProspect.isDemo && (
-                    <p className={styles.dataNotice}>
-                      Fictional sample record. Business and contact details are illustrative.
-                    </p>
-                  )}
                   <dl className={styles.detailList}>
                     <div><dt><Mail aria-hidden="true" /> Email</dt><dd>{selectedProspect.email || "Not provided"}</dd></div>
                     <div><dt><Phone aria-hidden="true" /> Phone</dt><dd>{selectedProspect.phone || "Not provided"}</dd></div>
@@ -2368,7 +2973,9 @@ export function OfficeClient() {
             </aside>
           </div>
         </section>
+            )}
 
+            {activePage === "leads" && (
         <section className={styles.workspaceSection} aria-labelledby="leads-title">
           <div className={styles.sectionHeading}>
             <div>
@@ -2575,7 +3182,85 @@ export function OfficeClient() {
             </aside>
           </div>
         </section>
+            )}
 
+            {activePage === "analytics" && (
+              <>
+                <section className={styles.pageHeadingCompact} aria-labelledby="analytics-title">
+                  <div><p className={styles.eyebrow}>REAL WORKSPACE DATA</p><h1 id="analytics-title">Analytics</h1></div>
+                </section>
+                <div className={styles.analyticsGrid}>
+                  <section className={styles.analyticsPanel} aria-labelledby="category-title">
+                    <div className={styles.sectionHeading}><div><p className={styles.kicker}>LEAD FILES</p><h2 id="category-title">Leads by category</h2></div></div>
+                    {leadCategoryCounts.length === 0 ? <p className={styles.emptyState}>No lead data available.</p> : leadCategoryCounts.map(([category, count]) => (
+                      <div className={styles.analyticsBarRow} key={category}><span>{category.replace(/_/g, " ")}</span><div><i style={{ width: `${leads.length ? (count / leads.length) * 100 : 0}%` }} /></div><strong>{count}</strong></div>
+                    ))}
+                  </section>
+                  <section className={styles.analyticsPanel} aria-labelledby="score-title">
+                    <div className={styles.sectionHeading}><div><p className={styles.kicker}>LEAD QUALITY</p><h2 id="score-title">Score distribution</h2></div></div>
+                    {!leads.some((lead) => lead.score !== null) ? <p className={styles.emptyState}>No score data available.</p> : scoreBuckets.map((bucket) => (
+                      <div className={styles.analyticsBarRow} key={bucket.label}><span>{bucket.label}</span><div><i style={{ width: `${(bucket.count / leads.length) * 100}%` }} /></div><strong>{bucket.count}</strong></div>
+                    ))}
+                  </section>
+                </div>
+                <section className={styles.analyticsPanel} aria-labelledby="analytics-tasks-title">
+                  <div className={styles.sectionHeading}><div><p className={styles.kicker}>SQLITE TASK ENGINE</p><h2 id="analytics-tasks-title">Task history</h2></div></div>
+                  {tasks.length === 0 ? <p className={styles.emptyState}>No task history available.</p> : (
+                    <div className={styles.historyList}>{recentTasks.slice(0, 12).map((task) => (
+                      <button className={styles.historyRow} key={task.id} type="button" onClick={() => chooseTask(task.id)}>
+                        <span className={styles.historyName}><strong>{TASK_LABELS[task.task]}</strong><small>{formatDateTime(task.created_at)}</small></span>
+                        <span className={`${styles.statusPill} ${STATUS_CLASSES[task.status]}`}>{STATUS_LABELS[task.status]}</span>
+                      </button>
+                    ))}</div>
+                  )}
+                </section>
+              </>
+            )}
+
+            {activePage === "workflows" && (
+              <>
+                <section className={styles.pageHeadingCompact} aria-labelledby="workflows-title">
+                  <div><p className={styles.eyebrow}>TASK ENGINE · {connectionLabel.toUpperCase()}</p><h1 id="workflows-title">Workflows</h1></div>
+                </section>
+                <section className={styles.workflowPanel} aria-label="Lead generation workflow">
+                  <div className={styles.workflowSteps}>
+                    {EMPLOYEES.map((employee, index) => {
+                      const latest = latestTasksByType.get(employee.task);
+                      return (
+                        <article className={styles.workflowStep} key={employee.task}>
+                          <span className={styles.workflowNumber}>{String(index + 1).padStart(2, "0")}</span>
+                          <div><strong>{TASK_LABELS[employee.task]}</strong><small>{employee.name} · {latest ? STATUS_LABELS[latest.status] : "No runs yet"}</small></div>
+                          <button className={styles.workflowRunButton} type="button" onClick={() => void runWorkflowTask(employee.task)} disabled={Boolean(latest && (latest.status === "queued" || latest.status === "assigned" || latest.status === "running"))} aria-label={`Run ${TASK_LABELS[employee.task]} with ${employee.name}${employee.task === "send" ? " dry-run" : ""}`}>
+                            {employee.task === "send" ? "Dry-run" : "Run"}
+                          </button>
+                        </article>
+                      );
+                    })}
+                  </div>
+                  <p className={styles.workflowNote}><ShieldCheck aria-hidden="true" /> Sender only runs the existing dry-run task. No live-send option is available.</p>
+                </section>
+                <section className={styles.lowerGrid} aria-label="Task history and activity">
+                  <section className={styles.historyPanel} aria-labelledby="history-title">
+                    <div className={styles.sectionHeading}><div><p className={styles.kicker}>SQLITE QUEUE</p><h2 id="history-title">Task history</h2></div><span className={styles.countBadge}>{tasks.length} recent</span></div>
+                    {tasks.length === 0 ? <p className={styles.emptyState}>No tasks have been recorded.</p> : (
+                      <div className={styles.historyList}>{tasks.slice(0, 30).map((task) => (
+                        <button className={`${styles.historyRow} ${selectedTaskId === task.id ? styles.historySelected : ""}`} key={task.id} type="button" onClick={() => chooseTask(task.id)} aria-pressed={selectedTaskId === task.id}>
+                          <span className={styles.historyIcon}>{stateIcon(task.status)}</span>
+                          <span className={styles.historyName}><strong>{TASK_LABELS[task.task]}</strong><small>{displayTaskName(task.task)} · {formatTime(task.created_at)}</small></span>
+                          <span className={`${styles.statusPill} ${STATUS_CLASSES[task.status]}`}>{STATUS_LABELS[task.status]}</span>
+                        </button>
+                      ))}</div>
+                    )}
+                  </section>
+                  <section className={styles.activityPanel} aria-labelledby="activity-title">
+                    <div className={styles.sectionHeading}><div><p className={styles.kicker}>SERVER-SENT EVENTS</p><h2 id="activity-title">Live activity</h2></div></div>
+                    {events.length === 0 ? <p className={styles.emptyState}>{connection === "connected" ? "Waiting for task activity." : "Activity will appear when the backend connects."}</p> : (
+                      <ol className={styles.activityList}>{events.slice(0, 20).map((event) => (
+                        <li className={styles.activityItem} key={event.id}><span className={styles.activityDot} /><div className={styles.activityBody}><strong>{TASK_LABELS[(tasks.find((task) => task.id === event.task_id)?.task ?? "discover") as TaskType]}</strong><p>{event.message}</p><small>{formatTime(event.created_at)} · {event.type}</small></div></li>
+                      ))}</ol>
+                    )}
+                  </section>
+                </section>
         {selectedDetail && (
           <section className={styles.taskDetails} aria-labelledby="selected-task-details">
             <h2 className={styles.taskDetailsHeading} id="selected-task-details">
@@ -2604,12 +3289,46 @@ export function OfficeClient() {
           </section>
         )}
 
+              </>
+            )}
+
+            {activePage === "inbox" && (
+              <section className={styles.chatPage} aria-label="Employee chat">
+                <div className={styles.chatEmployeeTabs} role="tablist" aria-label="Chat participants">
+                  {[OFFICE_STAFF.find((staff) => staff.id === "khan")!, ...OFFICE_STAFF.filter((staff) => staff.task)].map((staff) => (
+                    <button key={staff.id} type="button" role="tab" aria-selected={selectedStaffId === staff.id} className={`${styles.chatEmployeeTab} ${selectedStaffId === staff.id ? styles.chatEmployeeTabActive : ""}`} onClick={() => chooseStaff(staff.id)}>
+                      {staff.name}
+                    </button>
+                  ))}
+                </div>
+                {chatStaff && (
+                  <section className={styles.employeeChat} aria-labelledby="chat-page-title">
+                    <div className={styles.employeeChatHeading}><div><p className={styles.kicker}>{chatStaff.id === "khan" ? "GENERAL CHAT" : "PRIVATE EMPLOYEE CHAT"}</p><h3 id="chat-page-title">{chatStaff.name} · {chatStaff.title}</h3></div><span className={styles.chatPersistence}>Saved in this browser</span></div>
+                    {chatStorageError && <p className={styles.chatError} role="alert">{chatStorageError}</p>}
+                    <div className={styles.employeeChatHistory} role="log" aria-label={`${chatStaff.name} conversation`} aria-live="polite" tabIndex={0}>
+                      {(employeeChats[chatStaff.id] ?? []).length === 0 ? <p className={styles.employeeChatEmpty}>{chatStaff.id === "khan" ? "Khan routes clear commands to the right employee." : `Send a task for ${chatStaff.name}'s role to begin.`}</p> : (employeeChats[chatStaff.id] ?? []).map((message) => {
+                        const linkedTask = message.taskId ? tasks.find((task) => task.id === message.taskId) : null;
+                        return <article className={`${styles.chatMessage} ${message.role === "user" ? styles.chatMessageUser : styles.chatMessageAssistant}`} key={message.id}><span className={styles.chatMessageRole}>{message.role === "user" ? "Azhar" : chatStaff.name}</span><p>{message.content}</p>{linkedTask && <span className={`${styles.statusPill} ${STATUS_CLASSES[linkedTask.status]}`}>{TASK_LABELS[linkedTask.task]} · {STATUS_LABELS[linkedTask.status]}</span>}</article>;
+                      })}
+                    </div>
+                    {pendingChatTask?.staffId === chatStaff.id && <div className={styles.chatConfirmation} role="group" aria-label="Confirm dry-run task"><button type="button" className={styles.workspacePrimaryButton} onClick={confirmChatTask} disabled={chatSubmitting}>Confirm dry-run</button><button type="button" className={styles.workspaceButton} onClick={cancelChatTask} disabled={chatSubmitting}>Cancel</button></div>}
+                    {chatStaff.id === "zainab" && <p className={styles.chatSafetyNote}>Sender is dry-run only. Confirmation queues no live email.</p>}
+                    <form className={styles.employeeChatForm} onSubmit={submitEmployeeChat}><label className={styles.srOnly} htmlFor="employee-chat-page-message">Message {chatStaff.name}</label><textarea id="employee-chat-page-message" value={chatDraft} onChange={(event) => setChatDraft(event.target.value)} placeholder={chatStaff.id === "khan" ? "e.g. Lahore ke clinics find karo" : "Type a task for this employee"} rows={3} maxLength={1000} disabled={chatSubmitting || pendingChatTask !== null} /><button className={styles.chatSendButton} type="submit" disabled={chatSubmitting || pendingChatTask !== null || !chatDraft.trim()}><Send aria-hidden="true" />{chatSubmitting ? "Queueing…" : "Send"}</button></form>
+                  </section>
+                )}
+              </section>
+            )}
+
         <footer className={styles.footer}>
-          <span>AI Khan Virtual Office</span>
+          <span>AI Khan Lead Workspace</span>
           <span><ShieldCheck aria-hidden="true" /> Local backend · no public task access</span>
-          <Link href="/office">AI Khan Command Center <ArrowUpRight aria-hidden="true" /></Link>
+          <Link href="/">AI Khan Lead Workspace <ArrowUpRight aria-hidden="true" /></Link>
         </footer>
+          </div>
+        </div>
       </div>
-    </main>
+        </>
+      )}
+    </div>
   );
 }

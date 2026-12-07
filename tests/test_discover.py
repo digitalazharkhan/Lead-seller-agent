@@ -76,6 +76,20 @@ class DiscoverTests(unittest.TestCase):
         self.assertEqual(post.call_count, 2)
         sleep.assert_called_once_with(3.0)
 
+    def test_category_filter_queries_the_clinic_group_and_uses_requested_city(self):
+        with (
+            patch.object(discover, "fetch_category", return_value={"elements": []}) as fetch,
+            patch.object(discover.time, "sleep"),
+            tempfile.TemporaryDirectory() as temporary,
+        ):
+            discover.discover("Karachi", Path(temporary) / "leads.json", category="clinic")
+
+        self.assertEqual(
+            [call.args[0] for call in fetch.call_args_list],
+            ["clinic", "doctors", "dentist"],
+        )
+        self.assertTrue(all(call.args[1] == "Karachi" for call in fetch.call_args_list))
+
     def test_leads_api_merges_new_file_without_dropping_existing_data(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

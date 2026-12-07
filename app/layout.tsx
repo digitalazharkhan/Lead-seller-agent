@@ -3,8 +3,8 @@ import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AI Khan — Admin Dashboard",
-  description: "A responsive local workspace for managing saved prospects.",
+  title: "AI Khan — Lead Workspace",
+  description: "A local workspace for real leads, prospects, and task workflows.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

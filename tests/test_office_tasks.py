@@ -45,10 +45,16 @@ def prepare_workspace(path: Path, *scripts: str) -> None:
 
 class TaskValidationTests(unittest.TestCase):
     def test_accepts_only_named_tasks_and_pitch_lead_name(self):
-        self.assertEqual(validate_task_request({"task": "score"}), ("score", None))
+        self.assertEqual(validate_task_request({"task": "score"}), ("score", None, {}))
         self.assertEqual(
             validate_task_request({"task": "pitch", "lead_name": " Cedar "}),
-            ("pitch", "Cedar"),
+            ("pitch", "Cedar", {}),
+        )
+        self.assertEqual(
+            validate_task_request({
+                "task": "discover", "city": "Lahore", "category": "clinic",
+            }),
+            ("discover", None, {"city": "Lahore", "category": "clinic"}),
         )
         for payload in (
             ["score"],
@@ -57,6 +63,9 @@ class TaskValidationTests(unittest.TestCase):
             {"task": "sender.py --send"},
             {"task": "send", "lead_name": "Cedar"},
             {"task": "pitch", "lead_name": " "},
+            {"task": "score", "category": "clinic"},
+            {"task": "discover", "category": "not-allowed"},
+            {"task": "discover", "city": "La\nhore"},
         ):
             with self.subTest(payload=payload), self.assertRaises(TaskValidationError):
                 validate_task_request(payload)
@@ -102,12 +111,13 @@ class TaskRunnerTests(unittest.TestCase):
                     "id", "task", "role", "status", "lead_name", "created_at",
                     "assigned_at", "started_at", "completed_at", "exit_code",
                     "stdout", "stderr", "error", "result_json",
+                    "input_json",
                 ],
             )
             self.assertIn("lead_key", draft_columns)
             self.assertIn("subject", draft_columns)
             self.assertIn("body", draft_columns)
-            self.assertEqual(migration_versions, [1, 2])
+            self.assertEqual(migration_versions, [1, 2, 3])
         finally:
             runner.shutdown()
 
@@ -133,6 +143,31 @@ class TaskRunnerTests(unittest.TestCase):
 
             restarted = TaskRunner(self.database_path, root=self.workspace)
             self.assertEqual(restarted.get_task(task["id"])["status"], "completed")
+        finally:
+            runner.shutdown()
+
+    def test_discovery_parameters_are_persisted_and_passed_as_safe_arguments(self):
+        prepare_workspace(self.workspace, "discover.py")
+        runner = self.new_runner()
+        try:
+            task = runner.submit(
+                "discover",
+                parameters={"city": "Karachi", "category": "clinic"},
+            )
+            self.assertEqual(task["input"], {"city": "Karachi", "category": "clinic"})
+            command = []
+
+            def capture_command(_task_id, args, _env, _timeout):
+                command.extend(args)
+                return ProcessResult(0, "", "")
+
+            with patch.object(runner, "_run_process", side_effect=capture_command):
+                runner._execute_task({
+                    **task,
+                    "input_json": json.dumps(task["input"]),
+                })
+            self.assertEqual(command[1], str((self.workspace / "discover.py").resolve()))
+            self.assertEqual(command[2:], ["Karachi", "--category", "clinic"])
         finally:
             runner.shutdown()
 
@@ -419,6 +454,15 @@ class OfficeTaskApiTests(unittest.TestCase):
         status, history = self.request("GET", "/api/office/tasks?limit=10")
         self.assertEqual(status, 200)
         self.assertEqual(history["tasks"][0]["id"], task_id)
+
+    def test_legacy_ui_routes_are_retired_without_removing_leads_api(self):
+        for path in ("/", "/desk", "/index.html"):
+            with self.subTest(path=path):
+                status, _ = self.request("GET", path)
+                self.assertEqual(status, 404)
+        status, response = self.request("GET", "/api/leads")
+        self.assertEqual(status, 200)
+        self.assertIn("leads", response)
 
     def test_pitch_draft_generation_editing_and_persistence(self):
         status, preview = self.request(

@@ -40,6 +40,11 @@ class ProspectApiTests(unittest.TestCase):
         self.assertEqual(len(prospects), 12)
         self.assertTrue(all(prospect["isDemo"] for prospect in prospects))
 
+    def test_root_no_longer_serves_the_standalone_dashboard(self):
+        status, response = self.request("GET", "/")
+        self.assertEqual(status, 404)
+        self.assertEqual(response["error"], "Not found.")
+
     def test_post_persists_user_prospect_and_marks_it_non_demo(self):
         status, prospect = self.request(
             "POST",

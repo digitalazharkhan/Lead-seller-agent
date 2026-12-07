@@ -103,17 +103,12 @@ The final application must have ONE main dashboard:
 
 `/office`
 
-The following old interfaces must eventually be retired:
-- Next.js root dashboard (`/`)
-- Standalone Prospect Workspace (`index.html`, `app.js`, `styles.css`)
-- Python Leads Desk (`desk.html`)
-
-However, do not delete them before their useful functionality has been migrated and tested.
-
-After successful migration:
-- Make `/` redirect to `/office`.
-- Remove duplicate dashboard routes and unused UI files.
-- Remove unused dependencies only after checking all imports and usage.
+The old interfaces have been retired after their useful functionality was migrated:
+- The Next.js root route (`/`) redirects to `/office`.
+- The standalone Prospect Workspace (`index.html`, `app.js`, `styles.css`) is removed.
+- The Python Leads Desk UI (`desk.html`) and its page routes are removed.
+- The prospect, lead, task, pitch-draft, opt-out, and history APIs remain available.
+- Dashboard-only dependencies are removed after checking imports and usage.
 
 Keep all necessary backend functionality, APIs, Python scripts, database tables and user data.
 
