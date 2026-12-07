@@ -120,11 +120,16 @@ type LeadStatus = "new" | "ready" | "contacted" | "opted-out";
 
 type Lead = {
   name: string;
+  category: string;
+  city: string;
+  location: string;
   email: string;
   all_emails: string[];
   phone: string;
   website: string;
   address: string;
+  source: string;
+  date: string;
   score: number | null;
   status: LeadStatus;
   sent_at: string;
@@ -379,12 +384,17 @@ function isProspect(value: unknown): value is Prospect {
 function isLead(value: unknown): value is Lead {
   return isRecord(value) &&
     typeof value.name === "string" &&
+    typeof value.category === "string" &&
+    typeof value.city === "string" &&
+    typeof value.location === "string" &&
     typeof value.email === "string" &&
     Array.isArray(value.all_emails) &&
     value.all_emails.every((email) => typeof email === "string") &&
     typeof value.phone === "string" &&
     typeof value.website === "string" &&
     typeof value.address === "string" &&
+    typeof value.source === "string" &&
+    typeof value.date === "string" &&
     (value.score === null || typeof value.score === "number") &&
     isLeadStatus(value.status) &&
     typeof value.sent_at === "string";
@@ -1205,6 +1215,7 @@ export function OfficeClient() {
   const [prospectStatusFilter, setProspectStatusFilter] = useState("all");
   const [leadSearch, setLeadSearch] = useState("");
   const [leadStatusFilter, setLeadStatusFilter] = useState("all");
+  const [leadCategoryFilter, setLeadCategoryFilter] = useState("all");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -1579,17 +1590,29 @@ export function OfficeClient() {
     return () => controller.abort();
   }, [selectedProspectActivityId, prospectActivityRevision]);
 
+  const leadCategoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const lead of leads) {
+      const category = lead.category.trim().toLocaleLowerCase() || "other";
+      counts.set(category, (counts.get(category) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).sort(([left], [right]) => left.localeCompare(right));
+  }, [leads]);
+
   const filteredLeads = useMemo(() => {
     const query = leadSearch.trim().toLocaleLowerCase();
     return leads.filter((lead) => {
       const matchesQuery = !query ||
-        [lead.name, lead.email, ...lead.all_emails, lead.phone, lead.website, lead.address]
+        [lead.name, lead.category, lead.email, ...lead.all_emails, lead.phone, lead.website, lead.address]
           .join(" ")
           .toLocaleLowerCase()
           .includes(query);
-      return matchesQuery && (leadStatusFilter === "all" || lead.status === leadStatusFilter);
+      return matchesQuery &&
+        (leadStatusFilter === "all" || lead.status === leadStatusFilter) &&
+        (leadCategoryFilter === "all" ||
+          lead.category.trim().toLocaleLowerCase() === leadCategoryFilter);
     });
-  }, [leads, leadSearch, leadStatusFilter]);
+  }, [leads, leadSearch, leadStatusFilter, leadCategoryFilter]);
 
   const selectedLead = filteredLeads.find((lead) => lead.name === selectedLeadName) ??
     filteredLeads[0] ?? null;
@@ -1694,9 +1717,11 @@ export function OfficeClient() {
       return;
     }
     const columns: Array<[keyof Lead, string]> = [
-      ["name", "Business"], ["email", "Email"], ["all_emails", "Other emails"],
+      ["name", "Business"], ["category", "Category"], ["city", "City"],
+      ["email", "Email"], ["all_emails", "Other emails"],
       ["phone", "Phone"], ["website", "Website"], ["address", "Address"],
-      ["score", "Score"], ["status", "Status"], ["sent_at", "Sent at"],
+      ["source", "Source"], ["date", "Discovered"], ["score", "Score"],
+      ["status", "Status"], ["sent_at", "Sent at"],
     ];
     const rows = [
       columns.map(([, label]) => csvCell(label)).join(","),
@@ -2411,7 +2436,30 @@ export function OfficeClient() {
                     <option key={value} value={value}>{label}</option>
                   ))}
                 </select>
+                <label className={styles.srOnly} htmlFor="lead-category-filter">Filter leads by category</label>
+                <select
+                  className={styles.recordFilter}
+                  id="lead-category-filter"
+                  value={leadCategoryFilter}
+                  onChange={(event) => setLeadCategoryFilter(event.target.value)}
+                >
+                  <option value="all">All categories</option>
+                  {leadCategoryCounts.map(([category]) => (
+                    <option key={category} value={category}>
+                      {category.replace(/_/g, " ")}
+                    </option>
+                  ))}
+                </select>
               </div>
+              {leadCategoryCounts.length > 0 && (
+                <div className={styles.categoryCounts} aria-label="Lead counts per category">
+                  {leadCategoryCounts.map(([category, count]) => (
+                    <span className={styles.categoryCount} key={category}>
+                      <strong>{category.replace(/_/g, " ")}</strong> {count}
+                    </span>
+                  ))}
+                </div>
+              )}
               <p className={styles.recordCount} aria-live="polite">
                 Showing {filteredLeads.length} of {leads.length} leads
               </p>
@@ -2423,6 +2471,9 @@ export function OfficeClient() {
                 </p>
               ) : (
                 <div className={styles.recordList}>
+                  <div className={styles.recordListHeader} aria-hidden="true">
+                    <span>Business</span><span>Category</span><span>Status</span>
+                  </div>
                   {filteredLeads.map((lead) => (
                     <article
                       className={`${styles.recordRow} ${
@@ -2447,6 +2498,7 @@ export function OfficeClient() {
                           {lead.phone || lead.website || "No phone or website"} · score {lead.score ?? "—"}
                         </span>
                       </button>
+                      <span className={styles.recordCategory}>{lead.category.replace(/_/g, " ")}</span>
                       <span className={`${styles.leadStatus} ${styles[`leadStatus_${lead.status.replace("-", "_")}`]}`}>
                         {LEAD_STATUS_LABELS[lead.status]}
                       </span>
@@ -2472,6 +2524,10 @@ export function OfficeClient() {
                     </div>
                   </div>
                   <dl className={styles.detailList}>
+                    <div><dt>Category</dt><dd>{selectedLead.category.replace(/_/g, " ")}</dd></div>
+                    <div><dt>City</dt><dd>{selectedLead.city}</dd></div>
+                    <div><dt>Source</dt><dd>{selectedLead.source || "Not recorded"}</dd></div>
+                    <div><dt>Discovered</dt><dd>{selectedLead.date || "Not recorded"}</dd></div>
                     <div><dt><Mail aria-hidden="true" /> Email</dt><dd>{selectedLead.email || "Not found"}</dd></div>
                     {selectedLead.all_emails.filter((email) => email !== selectedLead.email).length > 0 && (
                       <div>

@@ -1699,6 +1699,28 @@
   font-size: 8px;
 }
 
+.categoryCounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0 2px;
+}
+
+.categoryCount {
+  padding: 3px 6px;
+  border: 1px solid #293d3c;
+  border-radius: 999px;
+  background: #101b1d;
+  color: var(--office-muted);
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.categoryCount strong {
+  color: var(--office-mint);
+  font-weight: 700;
+}
+
 .recordList {
   display: grid;
   max-height: 420px;
@@ -1706,12 +1728,24 @@
   overflow-y: auto;
 }
 
+.recordListHeader,
 .recordRow {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(72px, .34fr) auto;
   align-items: center;
   gap: 8px;
+}
+
+.recordListHeader {
+  padding: 4px 8px;
+  color: var(--office-dim);
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: .4px;
+}
+
+.recordRow {
   padding: 7px;
   border: 1px solid transparent;
   border-radius: 7px;
@@ -1789,6 +1823,15 @@
 
 .recordSubline {
   padding-left: 21px;
+}
+
+.recordCategory {
+  overflow: hidden;
+  color: var(--office-muted);
+  font-size: 8px;
+  text-overflow: ellipsis;
+  text-transform: capitalize;
+  white-space: nowrap;
 }
 
 .recordStatusSelect,
@@ -2117,6 +2160,17 @@
   .recordRow {
     gap: 5px;
     padding: 6px 4px;
+  }
+
+  .recordListHeader,
+  .recordRow {
+    grid-template-columns: minmax(0, 1fr) minmax(56px, .35fr) auto;
+  }
+
+  .recordListHeader {
+    padding-right: 4px;
+    padding-left: 4px;
+    font-size: 7px;
   }
 
   .recordStatusSelect,

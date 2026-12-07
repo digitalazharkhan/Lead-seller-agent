@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -25,6 +24,7 @@ from sender import FILE_NAME, SENT_LOG, load_json, load_leads
 from server import connect_database
 
 ROOT = Path(__file__).resolve().parent
+DISCOVER_OUTPUT_FILE = "leads_all_lahore.json"
 MAX_OUTPUT_CHARS = 65_536
 MAX_EVENT_MESSAGE_CHARS = 1_000
 TASK_LIMIT = 100
@@ -537,7 +537,9 @@ class TaskRunner:
         if script_path.parent != self.root or not script_path.is_file():
             raise TaskVerificationError(f"Allowlisted script {script} is unavailable.")
 
-        leads_path = self.root / FILE_NAME
+        leads_path = self.root / (
+            DISCOVER_OUTPUT_FILE if task["task"] == "discover" else FILE_NAME
+        )
         before_leads = self._file_snapshot(leads_path)
         before_sent_log = self._file_snapshot(self.root / SENT_LOG)
         self._execution_snapshots[task["id"]] = before_leads
@@ -547,9 +549,6 @@ class TaskRunner:
                 self._import_counts[task["id"]] = db.execute(
                     "SELECT COUNT(*) FROM prospects WHERE is_demo = 0"
                 ).fetchone()[0]
-        if task["task"] == "discover" and leads_path.exists():
-            shutil.copy2(leads_path, self.root / "backup_leads.json")
-
         command = [sys.executable, str(script_path)]
         if task["task"] == "import":
             command.extend(["--db", str(self.database_path.resolve())])
@@ -785,7 +784,9 @@ class TaskRunner:
                 "user_prospects": imported_count,
             }
 
-        leads_path = self.root / FILE_NAME
+        leads_path = self.root / (
+            DISCOVER_OUTPUT_FILE if task_type == "discover" else FILE_NAME
+        )
         current = self._file_snapshot(leads_path)
         if current is None:
             raise TaskVerificationError("Expected leads output file was not created.")
@@ -798,13 +799,24 @@ class TaskRunner:
         leads = load_leads(leads_path)
         if not isinstance(leads, list) or any(not isinstance(lead, dict) for lead in leads):
             raise TaskVerificationError("Leads output is not a valid list of records.")
+        if task_type == "discover" and any(
+            not all(
+                isinstance(lead.get(field), str) and lead[field].strip()
+                for field in ("name", "category", "city", "source", "date")
+            )
+            for lead in leads
+        ):
+            raise TaskVerificationError("Discovery output contains an incomplete lead.")
         if task_type == "score" and any(
             not isinstance(lead.get("score"), (int, float))
             or not 0 <= lead["score"] <= 100
             for lead in leads
         ):
             raise TaskVerificationError("Score output contains a missing or invalid score.")
-        return {"lead_count": len(leads)}
+        result: dict[str, Any] = {"lead_count": len(leads)}
+        if task_type == "discover":
+            result["output_file"] = DISCOVER_OUTPUT_FILE
+        return result
 
     def _finish(
         self,

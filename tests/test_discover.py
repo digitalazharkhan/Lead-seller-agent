@@ -1,0 +1,164 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import desk
+import discover
+import server
+from office_tasks import ProcessResult, TaskRunner
+
+
+class DiscoverTests(unittest.TestCase):
+    def test_category_tagging_and_name_location_deduplication(self):
+        elements = [
+            {
+                "type": "node",
+                "lat": 31.52,
+                "lon": 74.35,
+                "tags": {
+                    "name": "  Cedar Clinic ",
+                    "website": "cedar.example",
+                    "addr:street": "Main Road",
+                    "phone": "555-0100",
+                },
+            },
+            {
+                "type": "node",
+                "lat": 31.52,
+                "lon": 74.35,
+                "tags": {
+                    "name": "cedar clinic",
+                    "addr:street": "Main Road",
+                    "contact:phone": "555-0100",
+                },
+            },
+            {
+                "type": "node",
+                "lat": 31.53,
+                "lon": 74.36,
+                "tags": {"name": "Cedar Clinic", "addr:street": "Other Road"},
+            },
+            {"type": "node", "lat": 31.5, "lon": 74.3, "tags": {"amenity": "clinic"}},
+        ]
+
+        leads = discover.extract_leads(
+            elements, category="clinic", city="Lahore", discovered_on="2026-12-07"
+        )
+
+        self.assertEqual(len(leads), 2)
+        self.assertEqual(leads[0]["category"], "clinic")
+        self.assertEqual(leads[0]["website"], "https://cedar.example")
+        self.assertEqual(leads[0]["source"], "OpenStreetMap")
+        self.assertEqual(leads[0]["date"], "2026-12-07")
+
+    def test_overpass_429_is_retried(self):
+        class Response:
+            def __init__(self, status_code, payload=None):
+                self.status_code = status_code
+                self.headers = {"Retry-After": "3"}
+                self.payload = payload
+
+            def json(self):
+                return self.payload
+
+        with (
+            patch.object(discover.requests, "post", side_effect=[
+                Response(429),
+                Response(200, {"elements": []}),
+            ]) as post,
+            patch.object(discover.time, "sleep") as sleep,
+        ):
+            result = discover.fetch_category("clinic", "Lahore", "amenity", "clinic")
+
+        self.assertEqual(result, {"elements": []})
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(3.0)
+
+    def test_leads_api_merges_new_file_without_dropping_existing_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            original = [{
+                "name": "Cedar Clinic",
+                "city": "Lahore",
+                "address": "Main Road",
+                "email": "hello@cedar.example",
+                "all_emails": ["hello@cedar.example"],
+                "website": "https://cedar.example",
+            }]
+            (root / "leads_restaurant_lahore.json").write_text(
+                json.dumps(original), encoding="utf-8"
+            )
+            (root / "leads_all_lahore.json").write_text(
+                json.dumps([{
+                    "name": "Cedar Clinic",
+                    "category": "clinic",
+                    "city": "Lahore",
+                    "location": "Main Road",
+                    "address": "Main Road",
+                    "website": "https://cedar.example",
+                    "phone": "555-0100",
+                    "source": "OpenStreetMap",
+                    "date": "2026-12-07",
+                }]),
+                encoding="utf-8",
+            )
+
+            leads = desk.all_leads(root)
+            original_after = json.loads(
+                (root / "leads_restaurant_lahore.json").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(len(leads), 1)
+        self.assertEqual(leads[0]["category"], "clinic")
+        self.assertEqual(leads[0]["email"], "hello@cedar.example")
+        self.assertEqual(leads[0]["source"], "OpenStreetMap")
+        self.assertEqual(original_after, original)
+
+
+class DiscoverTaskTests(unittest.TestCase):
+    def test_discover_task_verifies_new_output_and_preserves_restaurant_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            old_leads = [{"name": "Existing Restaurant", "city": "Lahore"}]
+            old_path = workspace / "leads_restaurant_lahore.json"
+            old_path.write_text(json.dumps(old_leads), encoding="utf-8")
+            database_path = root / "office.sqlite3"
+            server.initialize_database(database_path)
+            runner = TaskRunner(database_path, root=workspace)
+
+            def execute_discovery(_task):
+                (workspace / "leads_all_lahore.json").write_text(
+                    json.dumps([{
+                        "name": "New Clinic",
+                        "category": "clinic",
+                        "city": "Lahore",
+                        "source": "OpenStreetMap",
+                        "date": "2026-12-07",
+                    }]),
+                    encoding="utf-8",
+                )
+                return ProcessResult(0, "Saved 1 unique businesses.\n", "")
+
+            try:
+                with patch.object(runner, "_execute_task", side_effect=execute_discovery):
+                    runner.start()
+                    task = runner.submit("discover")
+                    completed = runner.wait_for_task(task["id"], 5)
+                self.assertEqual(completed["status"], "completed")
+                self.assertEqual(completed["result"]["lead_count"], 1)
+                self.assertEqual(
+                    completed["result"]["output_file"], "leads_all_lahore.json"
+                )
+                self.assertEqual(
+                    json.loads(old_path.read_text(encoding="utf-8")), old_leads
+                )
+            finally:
+                runner.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

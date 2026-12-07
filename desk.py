@@ -58,21 +58,36 @@ def lead_view(lead: dict, sent: dict, opt_outs: set) -> dict:
         status = "new"
     return {
         "name": lead.get("name", ""),
+        "category": lead.get("category") or "other",
+        "city": lead.get("city") or "Lahore",
+        "location": lead.get("location") or lead.get("address") or lead.get("city") or "Lahore",
         "email": email,
         "all_emails": lead.get("all_emails", []),
         "phone": lead.get("phone", ""),
         "website": lead.get("website", ""),
         "address": lead.get("address", ""),
+        "source": lead.get("source", ""),
+        "date": lead.get("date", ""),
         "score": lead.get("score"),
         "status": status,
         "sent_at": (sent.get(email) or {}).get("sent_at", ""),
     }
 
 
-def all_leads() -> list:
-    sent = load_json(SENT_LOG, {})
-    opt = load_opt_outs()
-    return [lead_view(l, sent, opt) for l in load_leads()]
+def all_leads(root: Path = ROOT) -> list:
+    sent = load_json(root / SENT_LOG, {})
+    opt = load_opt_outs(root / "unsubscribed.txt")
+    combined = load_leads(root / FILE_NAME)
+    combined.extend(load_leads(root / "leads_all_lahore.json"))
+    unique: dict[tuple[str, str], dict] = {}
+    for lead in combined:
+        name = " ".join((lead.get("name") or "").split()).casefold()
+        location = " ".join(
+            (lead.get("address") or lead.get("location") or lead.get("city") or "Lahore").split()
+        ).casefold()
+        key = (name, location)
+        unique[key] = {**unique.get(key, {}), **lead}
+    return [lead_view(lead, sent, opt) for lead in unique.values()]
 
 
 def lead_key(name: str) -> str:
@@ -114,7 +129,8 @@ class DeskHandler(base.SiteSellerHandler):
         if url.path in ("/", "/index.html", "/desk"):
             self.send_file("desk.html", "text/html; charset=utf-8")
         elif url.path == "/api/leads":
-            self.send_json(200, {"leads": all_leads()})
+            root = self.task_runner.root if self.task_runner is not None else ROOT
+            self.send_json(200, {"leads": all_leads(root)})
         elif url.path == "/api/pitch":
             name = (parse_qs(url.query).get("name") or [""])[0].strip().lower()
             sent = load_json(SENT_LOG, {})
