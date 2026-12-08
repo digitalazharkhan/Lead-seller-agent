@@ -47,7 +47,7 @@ import {
 import styles from "./office.module.css";
 import { countLeadsByCategory, distributeLeadScores, summarizeWorkspace } from "@/lib/data";
 
-type TaskType = "discover" | "emails" | "score" | "pitch" | "import" | "send";
+type TaskType = "discover" | "emails" | "score" | "pitch" | "send";
 type TaskStatus =
   | "queued"
   | "assigned"
@@ -92,7 +92,7 @@ type ChatMessage = {
   responseForTaskId?: string;
 };
 
-type EmployeeChats = Partial<Record<StaffId, ChatMessage[]>>;
+type EmployeeChats = Record<string, ChatMessage[] | undefined>;
 
 type PageId = "overview" | "leads" | "prospects" | "inbox" | "workflows" | "analytics" | "settings";
 
@@ -110,6 +110,7 @@ type PendingChatTask = {
   staffId: StaffId;
   task: TaskType;
   city?: string;
+  area?: string;
   category?: string;
   leadName?: string;
   messageId: string;
@@ -137,7 +138,7 @@ type Prospect = {
 type ProspectActivity = {
   id: number;
   prospectId: number;
-  eventType: "created" | "status_changed" | "imported";
+  eventType: string;
   fromStatus: ProspectStatus | null;
   toStatus: ProspectStatus | null;
   createdAt: string;
@@ -164,10 +165,22 @@ type Lead = {
   location: string;
   email: string;
   all_emails: string[];
+  email_status: "verified_source" | "format_only" | "not_found";
+  email_source: string;
+  email_source_url: string;
   phone: string;
+  phone_status: "verified_source" | "not_found";
+  phone_source: string;
+  phone_source_url: string;
   website: string;
+  website_status: string;
+  website_issues: string[];
+  issue: string;
+  service_opportunity: string;
+  priority_score: number;
   address: string;
   source: string;
+  source_url: string;
   date: string;
   score: number | null;
   status: LeadStatus;
@@ -185,7 +198,6 @@ const EMPLOYEES: Employee[] = [
   { task: "emails", name: "Ayesha", role: "Email Hunter Agent" },
   { task: "score", name: "Hassan", role: "Scoring Agent" },
   { task: "pitch", name: "Sara", role: "Pitch Writer Agent" },
-  { task: "import", name: "Usman", role: "Importer Agent" },
   { task: "send", name: "Zainab", role: "Sender Agent" },
 ];
 
@@ -214,8 +226,12 @@ const CATEGORY_COMMANDS: Array<{ category: string; patterns: RegExp[] }> = [
   { category: "bank", patterns: [/\bbanks?\b/i] },
   { category: "travel_agency", patterns: [/\btravel agencies\b/i, /\btravel agency\b/i] },
 ];
+const LAHORE_AREAS = [
+  "Gulberg", "DHA", "Johar Town", "Model Town", "Wapda Town",
+  "Bahria Town", "Iqbal Town", "Township", "Cantt",
+];
 
-type StaffId = "azhar" | "khan" | "ali" | "ayesha" | "hassan" | "sara" | "usman" | "zainab";
+type StaffId = "azhar" | "khan" | "ali" | "ayesha" | "hassan" | "sara" | "zainab";
 type HairStyle = "side-part" | "curls" | "long" | "short" | "bun" | "hijab" | "fade" | "waves";
 
 type OfficeStaff = {
@@ -318,18 +334,6 @@ const OFFICE_STAFF: OfficeStaff[] = [
     hairStyle: "waves",
   },
   {
-    id: "usman",
-    name: "Usman",
-    title: "Importer Agent",
-    task: "import",
-    responsibilities: "Imports approved lead records into the existing local database.",
-    skin: "#b98160",
-    hair: "#33251f",
-    outfit: "#59798b",
-    accent: "#b5d8e6",
-    hairStyle: "side-part",
-  },
-  {
     id: "zainab",
     name: "Zainab",
     title: "Sender Agent · Dry-run only",
@@ -350,7 +354,6 @@ const STAFF_STATIONS: Record<StaffId, StaffStation> = {
   ayesha: { x: 1110, y: 470, width: 440 },
   hassan: { x: 1110, y: 740, width: 440 },
   sara: { x: 42, y: 210, width: 390 },
-  usman: { x: 42, y: 480, width: 390 },
   zainab: { x: 470, y: 800, width: 390 },
 };
 
@@ -359,7 +362,6 @@ const LOUNGE_POSITIONS: Partial<Record<StaffId, { x: number; y: number }>> = {
   ayesha: { x: 760, y: 450 },
   hassan: { x: 950, y: 450 },
   sara: { x: 570, y: 650 },
-  usman: { x: 760, y: 650 },
   zainab: { x: 950, y: 650 },
 };
 
@@ -368,7 +370,6 @@ const TASK_LABELS: Record<TaskType, string> = {
   emails: "Find contact emails",
   score: "Score leads",
   pitch: "Write a pitch",
-  import: "Import leads to SQLite",
   send: "Review sender dry-run",
 };
 
@@ -455,10 +456,23 @@ function isLead(value: unknown): value is Lead {
     typeof value.email === "string" &&
     Array.isArray(value.all_emails) &&
     value.all_emails.every((email) => typeof email === "string") &&
+    (value.email_status === "verified_source" || value.email_status === "format_only" || value.email_status === "not_found") &&
+    typeof value.email_source === "string" &&
+    typeof value.email_source_url === "string" &&
     typeof value.phone === "string" &&
+    (value.phone_status === "verified_source" || value.phone_status === "not_found") &&
+    typeof value.phone_source === "string" &&
+    typeof value.phone_source_url === "string" &&
     typeof value.website === "string" &&
+    typeof value.website_status === "string" &&
+    Array.isArray(value.website_issues) &&
+    value.website_issues.every((issue) => typeof issue === "string") &&
+    typeof value.issue === "string" &&
+    typeof value.service_opportunity === "string" &&
+    typeof value.priority_score === "number" &&
     typeof value.address === "string" &&
     typeof value.source === "string" &&
+    typeof value.source_url === "string" &&
     typeof value.date === "string" &&
     (value.score === null || typeof value.score === "number") &&
     isLeadStatus(value.status) &&
@@ -476,8 +490,7 @@ function isProspectActivity(value: unknown): value is ProspectActivity {
   return isRecord(value) &&
     typeof value.id === "number" &&
     typeof value.prospectId === "number" &&
-    (value.eventType === "created" || value.eventType === "status_changed" ||
-      value.eventType === "imported") &&
+    typeof value.eventType === "string" &&
     (value.fromStatus === null || isProspectStatus(value.fromStatus)) &&
     (value.toStatus === null || isProspectStatus(value.toStatus)) &&
     typeof value.createdAt === "string";
@@ -520,7 +533,7 @@ function parseLeadList(payload: unknown): Lead[] {
 
 function isTaskType(value: unknown): value is TaskType {
   return value === "discover" || value === "emails" || value === "score" ||
-    value === "pitch" || value === "import" || value === "send";
+    value === "pitch" || value === "send";
 }
 
 function isTaskStatus(value: unknown): value is TaskStatus {
@@ -587,7 +600,6 @@ function parseTaskDetails(payload: unknown): OfficeTask {
 function classifyChatCommand(message: string): TaskType | null {
   if (/\b(send|bhej|dry[\s-]?run|outreach)\b/i.test(message)) return "send";
   if (/\b(pitch|proposal|draft|likh|write)\b/i.test(message)) return "pitch";
-  if (/\b(import|database|save to (?:the )?database)\b/i.test(message)) return "import";
   if (/\b(score|scor|rank|rate|evaluate)\b/i.test(message)) return "score";
   if (/\b(emails?|e-mails?|email addresses?|contact details?)\b/i.test(message)) {
     return "emails";
@@ -601,7 +613,7 @@ function classifyChatCommand(message: string): TaskType | null {
   return null;
 }
 
-function parseDiscoveryCommand(message: string): { city?: string; category?: string } {
+function parseDiscoveryCommand(message: string): { city?: string; area?: string; category?: string } {
   const category = CATEGORY_COMMANDS.find(({ patterns }) =>
     patterns.some((pattern) => pattern.test(message)),
   )?.category;
@@ -612,8 +624,12 @@ function parseDiscoveryCommand(message: string): { city?: string; category?: str
     /\b(?:in|from)\s+([A-Za-z][A-Za-z .'-]{0,50}?)(?=\s+(?:find|search|please|dhoond|dhond|karo|kar do)\b|$)/i,
   )?.[1];
   const city = (romanUrduCity ?? englishCity)?.trim();
+  const area = LAHORE_AREAS.find((candidate) =>
+    new RegExp(`\\b${candidate}\\b`, "i").test(message),
+  ) ?? message.match(/\b(?:area|town|sector)\s+([A-Za-z][A-Za-z .'-]{0,40})/i)?.[1]?.trim();
   return {
     ...(city ? { city } : {}),
+    ...(area ? { area } : {}),
     ...(category ? { category } : {}),
   };
 }
@@ -630,18 +646,15 @@ function isChatMessage(value: unknown): value is ChatMessage {
 
 function parseEmployeeChats(value: unknown): EmployeeChats {
   if (!isRecord(value)) throw new Error("Saved employee chat history is invalid.");
-  const validStaffIds: StaffId[] = [
-    "azhar", "khan", "ali", "ayesha", "hassan", "sara", "usman", "zainab",
-  ];
   const chats: EmployeeChats = {};
   for (const [staffId, messages] of Object.entries(value)) {
-    if (!validStaffIds.includes(staffId as StaffId) || !Array.isArray(messages)) {
+    if (!Array.isArray(messages)) {
       throw new Error("Saved employee chat history is invalid.");
     }
     if (!messages.every(isChatMessage)) {
       throw new Error("Saved employee chat contains an invalid message.");
     }
-    chats[staffId as StaffId] = messages.slice(-CHAT_LIMIT_PER_EMPLOYEE);
+    chats[staffId] = messages.slice(-CHAT_LIMIT_PER_EMPLOYEE);
   }
   return chats;
 }
@@ -741,7 +754,7 @@ function displayTaskName(task: TaskType): string {
 
 function prospectActivityLabel(activity: ProspectActivity): string {
   if (activity.eventType === "created") return "Prospect created";
-  if (activity.eventType === "imported") return "Imported from lead files";
+  if (activity.eventType !== "status_changed") return "Activity recorded";
   const previous = activity.fromStatus
     ? PROSPECT_STATUS_LABELS[activity.fromStatus]
     : "Unknown";
@@ -1194,7 +1207,7 @@ function LegacyOfficeFloor({
       {drawStation(OFFICE_STAFF[3], STAFF_STATIONS.ayesha.x, STAFF_STATIONS.ayesha.y, STAFF_STATIONS.ayesha.width)}
       {drawStation(OFFICE_STAFF[4], STAFF_STATIONS.hassan.x, STAFF_STATIONS.hassan.y, STAFF_STATIONS.hassan.width)}
       {drawStation(OFFICE_STAFF[5], STAFF_STATIONS.sara.x, STAFF_STATIONS.sara.y, STAFF_STATIONS.sara.width)}
-      {drawStation(OFFICE_STAFF[6], STAFF_STATIONS.usman.x, STAFF_STATIONS.usman.y, STAFF_STATIONS.usman.width)}
+      {drawStation(OFFICE_STAFF[6], STAFF_STATIONS.zainab.x, STAFF_STATIONS.zainab.y, STAFF_STATIONS.zainab.width)}
       {drawStation(OFFICE_STAFF[7], STAFF_STATIONS.zainab.x, STAFF_STATIONS.zainab.y, STAFF_STATIONS.zainab.width)}
       {floorMode === "lounge" && !floorCue && (
         <g className={styles.loungeBanter} aria-label="Casual lounge chat, not a work-status message: Anyone for coffee?">
@@ -1218,6 +1231,8 @@ function LegacyOfficeFloor({
     </svg>
   );
 }
+
+void LegacyOfficeFloor;
 
 function PitchDraftEditor({
   leadName,
@@ -1398,6 +1413,9 @@ export function OfficeClient() {
   const [leadCategoryFilter, setLeadCategoryFilter] = useState("all");
   const [leadEmailOnly, setLeadEmailOnly] = useState(false);
   const [leadScoreMin, setLeadScoreMin] = useState(0);
+  const [discoveryCity, setDiscoveryCity] = useState("Lahore");
+  const [discoveryArea, setDiscoveryArea] = useState("");
+  const [discoveryCategory, setDiscoveryCategory] = useState("restaurant");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [loading, setLoading] = useState(true);
   const [backendError, setBackendError] = useState("");
@@ -1558,9 +1576,6 @@ export function OfficeClient() {
         if (event.type !== "output") {
           void refreshTaskList().then((latestTasks) => {
             const task = latestTasks?.find((item) => item.id === event.task_id);
-            if (event.type === "completed" && task?.task === "import") {
-              void refreshProspects();
-            }
             if (!task) return;
             const cueType = event.type === "queued" || event.type === "assigned"
               ? "recall"
@@ -1640,6 +1655,14 @@ export function OfficeClient() {
           .then((payload) => {
             const completedTask = parseTaskDetails(payload);
             const response = taskResponseMessage(completedTask);
+            const responseMessage: ChatMessage = {
+              id: crypto.randomUUID(),
+              role: "assistant",
+              content: response,
+              createdAt: new Date().toISOString(),
+              taskId,
+              responseForTaskId: taskId,
+            };
             setEmployeeChats((current) => {
               const chat = current[staffId as StaffId] ?? [];
               if (chat.some((item) => item.responseForTaskId === taskId)) return current;
@@ -1647,19 +1670,21 @@ export function OfficeClient() {
                 ...current,
                 [staffId]: [
                   ...chat.map((item) => item.taskId === taskId ? { ...item, taskId: undefined } : item),
-                  {
-                    id: crypto.randomUUID(),
-                    role: "assistant",
-                    content: response,
-                    createdAt: new Date().toISOString(),
-                    taskId,
-                    responseForTaskId: taskId,
-                  },
+                  responseMessage,
                 ].slice(-CHAT_LIMIT_PER_EMPLOYEE),
               };
             });
           })
           .catch((error: unknown) => {
+            const failureMessage: ChatMessage = {
+              id: crypto.randomUUID(),
+              role: "assistant",
+              content: `Could not retrieve the real task result: ${
+                error instanceof Error ? error.message : "Office request failed."
+              }`,
+              createdAt: new Date().toISOString(),
+              responseForTaskId: taskId,
+            };
             setEmployeeChats((current) => {
               const chat = current[staffId as StaffId] ?? [];
               if (chat.some((item) => item.responseForTaskId === taskId)) return current;
@@ -1667,15 +1692,7 @@ export function OfficeClient() {
                 ...current,
                 [staffId]: [
                   ...chat,
-                  {
-                    id: crypto.randomUUID(),
-                    role: "assistant",
-                    content: `Could not retrieve the real task result: ${
-                      error instanceof Error ? error.message : "Office request failed."
-                    }`,
-                    createdAt: new Date().toISOString(),
-                    responseForTaskId: taskId,
-                  },
+                  failureMessage,
                 ].slice(-CHAT_LIMIT_PER_EMPLOYEE),
               };
             });
@@ -1848,6 +1865,7 @@ export function OfficeClient() {
         task: TaskType;
         lead_name?: string;
         city?: string;
+        area?: string;
         category?: string;
       } = { task: pending.task };
       if (pending.task === "pitch" && pending.leadName) {
@@ -1855,6 +1873,7 @@ export function OfficeClient() {
       }
       if (pending.task === "discover") {
         if (pending.city) body.city = pending.city;
+        if (pending.area) body.area = pending.area;
         if (pending.category) body.category = pending.category;
       }
       const payload = await requestJson("/api/office/tasks", {
@@ -1966,6 +1985,7 @@ export function OfficeClient() {
       task,
       messageId: targetMessageId,
       ...(discovery.city ? { city: discovery.city } : {}),
+      ...(discovery.area ? { area: discovery.area } : {}),
       ...(discovery.category ? { category: discovery.category } : {}),
       ...(task === "pitch" && selectedLeadName.trim()
         ? { leadName: selectedLeadName.trim() }
@@ -2017,9 +2037,20 @@ export function OfficeClient() {
     };
     appendChatMessage(employee.id, chatMessage);
     try {
-      const body: { task: TaskType; lead_name?: string } = { task: taskType };
+      const body: {
+        task: TaskType;
+        lead_name?: string;
+        city?: string;
+        area?: string;
+        category?: string;
+      } = { task: taskType };
       if (taskType === "pitch" && selectedLeadName.trim()) {
         body.lead_name = selectedLeadName.trim();
+      }
+      if (taskType === "discover") {
+        body.city = discoveryCity.trim() || "Lahore";
+        if (discoveryCategory) body.category = discoveryCategory;
+        if (discoveryArea) body.area = discoveryArea;
       }
       const payload = await requestJson("/api/office/tasks", {
         method: "POST",
@@ -2112,11 +2143,15 @@ export function OfficeClient() {
         (leadStatusFilter === "all" || lead.status === leadStatusFilter) &&
         (leadCategoryFilter === "all" ||
           lead.category.trim().toLocaleLowerCase() === leadCategoryFilter);
-    });
+    }).sort((left, right) => right.priority_score - left.priority_score);
   }, [leads, leadSearch, leadEmailOnly, leadScoreMin, leadStatusFilter, leadCategoryFilter]);
 
   const selectedLead = filteredLeads.find((lead) => lead.name === selectedLeadName) ??
     filteredLeads[0] ?? null;
+  const selectedLeadIsClient = selectedLead !== null && realProspects.some((prospect) =>
+    prospect.name.trim().toLocaleLowerCase() === selectedLead.name.trim().toLocaleLowerCase() &&
+    prospect.city.trim().toLocaleLowerCase() === selectedLead.city.trim().toLocaleLowerCase(),
+  );
 
   async function createProspect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -2151,6 +2186,45 @@ export function OfficeClient() {
       form.reset();
     } catch (error) {
       setProspectActionError(error instanceof Error ? error.message : "Could not save prospect.");
+    } finally {
+      setProspectSaving(false);
+    }
+  }
+
+  async function saveLeadAsClient(lead: Lead) {
+    setLeadActionError("");
+    setLeadFeedback("");
+    const normalize = (value: string) => value.trim().toLocaleLowerCase();
+    const existing = prospects.find((prospect) =>
+      !prospect.isDemo && normalize(prospect.name) === normalize(lead.name) &&
+      normalize(prospect.city) === normalize(lead.city),
+    );
+    if (existing) {
+      setLeadFeedback(`${lead.name} is already in Clients.`);
+      return;
+    }
+    setProspectSaving(true);
+    try {
+      const created = await requestJson("/api/prospects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: lead.name,
+          category: lead.category.replace(/_/g, " "),
+          city: lead.city,
+          phone: lead.phone,
+          email: lead.email,
+          website_url: lead.website,
+        }),
+      });
+      if (!isProspect(created)) {
+        throw new Error("The prospects API returned an invalid new record.");
+      }
+      setProspects((current) => [created, ...current]);
+      setProspectActivityRevision((revision) => revision + 1);
+      setLeadFeedback(`${created.name} was saved as a client.`);
+    } catch (error) {
+      setLeadActionError(error instanceof Error ? error.message : "Could not save this lead as a client.");
     } finally {
       setProspectSaving(false);
     }
@@ -2436,7 +2510,7 @@ export function OfficeClient() {
                   </div>
                   {activePage === "leads" ? <>
                     <p className={styles.crmRecordCount} aria-live="polite">Showing {filteredLeads.length} of {leads.length} leads</p>
-                    {leadsLoading ? <p className={styles.crmEmpty}>Loading leads...</p> : filteredLeads.length === 0 ? <p className={styles.crmEmpty}>{leads.length ? "No leads match these filters." : "No lead data yet."}</p> : <div className={styles.crmTableWrap}><table className={styles.crmTable}><thead><tr><th>Business</th><th>Category</th><th>Location</th><th>Score</th><th>Email</th><th>Status</th></tr></thead><tbody>{filteredLeads.map((lead) => <tr key={`${lead.name}:${lead.email}`}><td><button className={styles.crmRecordLink} type="button" onClick={() => { setSelectedLeadName(lead.name); setDetailDrawerOpen(true); }}>{lead.name}</button><small>{lead.website || lead.phone || "No website or phone"}</small></td><td>{lead.category.replace(/_/g, " ")}</td><td>{lead.city}</td><td><div className={styles.crmScore}><span>{lead.score ?? "—"}</span><i><b style={{ width: `${Math.min(100, Math.max(0, lead.score ?? 0))}%` }} /></i></div></td><td>{lead.email || "—"}</td><td><span className={`${styles.crmStatus} ${styles[`crmStatus_${lead.status.replace(/-/g, "_")}`]}`}>{LEAD_STATUS_LABELS[lead.status]}</span></td></tr>)}</tbody></table></div>}
+                    {leadsLoading ? <p className={styles.crmEmpty}>Loading leads...</p> : filteredLeads.length === 0 ? <p className={styles.crmEmpty}>{leads.length ? "No leads match these filters." : "No lead data yet."}</p> : <div className={styles.crmTableWrap}><table className={styles.crmTable}><thead><tr><th>Business</th><th>Category</th><th>Location</th><th>Score</th><th>Priority</th><th>Website issue</th><th>Opportunity</th><th>Email</th><th>Status</th></tr></thead><tbody>{filteredLeads.map((lead) => <tr key={`${lead.name}:${lead.email}`}><td><button className={styles.crmRecordLink} type="button" onClick={() => { setSelectedLeadName(lead.name); setDetailDrawerOpen(true); }}>{lead.name}</button><small>{lead.website || "No website"}</small></td><td>{lead.category.replace(/_/g, " ")}</td><td>{lead.location || lead.city}</td><td><div className={styles.crmScore}><span>{lead.score ?? "—"}</span><i><b style={{ width: `${Math.min(100, Math.max(0, lead.score ?? 0))}%` }} /></i></div></td><td>{lead.priority_score}/100</td><td>{lead.issue}</td><td>{lead.service_opportunity}</td><td>{lead.email || "—"}</td><td><span className={`${styles.crmStatus} ${styles[`crmStatus_${lead.status.replace(/-/g, "_")}`]}`}>{LEAD_STATUS_LABELS[lead.status]}</span></td></tr>)}</tbody></table></div>}
                   </> : <>
                     <p className={styles.crmRecordCount} aria-live="polite">Showing {filteredProspects.length} of {realProspects.length} clients</p>
                     {prospectLoading ? <p className={styles.crmEmpty}>Loading clients...</p> : filteredProspects.length === 0 ? <p className={styles.crmEmpty}>{realProspects.length ? "No clients match these filters." : "No saved clients yet."}</p> : <div className={styles.crmTableWrap}><table className={styles.crmTable}><thead><tr><th>Business</th><th>Category</th><th>City</th><th>Score</th><th>Email</th><th>Status</th></tr></thead><tbody>{filteredProspects.map((prospect) => <tr key={prospect.id}><td><button className={styles.crmRecordLink} type="button" onClick={() => { setSelectedProspectId(prospect.id); setDetailDrawerOpen(true); }}>{prospect.name}</button><small>{prospect.website || prospect.phone || "No website or phone"}</small></td><td>{prospect.category}</td><td>{prospect.city}</td><td><div className={styles.crmScore}><span>{prospect.score}</span><i><b style={{ width: `${Math.min(100, Math.max(0, prospect.score))}%` }} /></i></div></td><td>{prospect.email || "—"}</td><td><span className={`${styles.crmStatus} ${styles[`crmStatus_${prospect.status.replace(/-/g, "_")}`]}`}>{PROSPECT_STATUS_LABELS[prospect.status]}</span></td></tr>)}</tbody></table></div>}
@@ -2464,7 +2538,7 @@ export function OfficeClient() {
               </section>
             )}
 
-            {activePage === "workflows" && <><div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>LIVE TASK ENGINE · {connectionLabel.toUpperCase()}</p><h1>Workflows</h1><p>Run a real stage and follow its status from SSE.</p></div><span className={styles.crmConnection}><i className={connection === "connected" ? styles.crmOnline : styles.crmWaiting} />{connectionLabel}</span></div><section className={styles.workflowPipeline}>{EMPLOYEES.map((employee, index) => { const latest = latestTasksByType.get(employee.task); const active = latest && (latest.status === "queued" || latest.status === "assigned" || latest.status === "running"); return <article className={styles.pipelineStep} key={employee.task}><span className={styles.pipelineIndex}>{String(index + 1).padStart(2, "0")}</span><div className={styles.pipelineInfo}><strong>{TASK_LABELS[employee.task]}</strong><small>{employee.name} · {latest ? STATUS_LABELS[latest.status] : "No runs yet"}</small></div><span className={`${styles.crmStatus} ${styles[`crmStatus_${latest?.status ?? "idle"}`]}`}>{latest ? STATUS_LABELS[latest.status] : "Idle"}</span><button className={styles.crmPrimaryButton} type="button" onClick={() => void runWorkflowTask(employee.task)} disabled={Boolean(active)}>{employee.task === "send" ? "Dry-run" : "Run"}</button>{index < EMPLOYEES.length - 1 && <ArrowUpRight className={styles.pipelineArrow} aria-hidden="true" />}</article>; })}</section><p className={styles.workflowSafety}><ShieldCheck aria-hidden="true" />Zainab&apos;s sender remains dry-run only and requires confirmation.</p><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Task history</h2><p>{tasks.length} recorded tasks</p></div></div>{recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history yet.</p> : <div className={styles.crmTaskHistory}>{recentTasks.slice(0, 25).map((task) => <button className={styles.crmHistoryRow} type="button" key={task.id} onClick={() => chooseTask(task.id)}><span><strong>{TASK_LABELS[task.task]}</strong><small>{formatDateTime(task.created_at)} · {task.id.slice(0, 8)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span>{task.error && <small className={styles.crmTaskError}>{task.error}</small>}</button>)}</div>}</section></>}
+            {activePage === "workflows" && <><div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>LIVE TASK ENGINE · {connectionLabel.toUpperCase()}</p><h1>Workflows</h1><p>Run a real stage and follow its status from SSE.</p></div><span className={styles.crmConnection}><i className={connection === "connected" ? styles.crmOnline : styles.crmWaiting} />{connectionLabel}</span></div><section className={styles.crmCard} aria-label="Discovery area"><div className={styles.crmFormGrid}><label>City<input value={discoveryCity} onChange={(event) => setDiscoveryCity(event.target.value)} maxLength={120} /></label><label>Area<select className={styles.crmSelect} value={discoveryArea} onChange={(event) => setDiscoveryArea(event.target.value)}><option value="">Next unsearched Lahore area</option>{LAHORE_AREAS.map((area) => <option key={area} value={area}>{area}</option>)}</select></label><label>Category<select className={styles.crmSelect} value={discoveryCategory} onChange={(event) => setDiscoveryCategory(event.target.value)}><option value="">All categories</option>{CATEGORY_COMMANDS.map(({ category }) => <option key={category} value={category}>{category.replace(/_/g, " ")}</option>)}</select></label></div></section><section className={styles.workflowPipeline}>{EMPLOYEES.map((employee, index) => { const latest = latestTasksByType.get(employee.task); const active = latest && (latest.status === "queued" || latest.status === "assigned" || latest.status === "running"); return <article className={styles.pipelineStep} key={employee.task}><span className={styles.pipelineIndex}>{String(index + 1).padStart(2, "0")}</span><div className={styles.pipelineInfo}><strong>{TASK_LABELS[employee.task]}</strong><small>{employee.name} · {latest ? STATUS_LABELS[latest.status] : "No runs yet"}</small></div><span className={`${styles.crmStatus} ${styles[`crmStatus_${latest?.status ?? "idle"}`]}`}>{latest ? STATUS_LABELS[latest.status] : "Idle"}</span><button className={styles.crmPrimaryButton} type="button" onClick={() => void runWorkflowTask(employee.task)} disabled={Boolean(active)}>{employee.task === "send" ? "Dry-run" : "Run"}</button>{index < EMPLOYEES.length - 1 && <ArrowUpRight className={styles.pipelineArrow} aria-hidden="true" />}</article>; })}</section><p className={styles.workflowSafety}><ShieldCheck aria-hidden="true" />Zainab&apos;s sender remains dry-run only and requires confirmation.</p><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Task history</h2><p>{tasks.length} recorded tasks</p></div></div>{recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history yet.</p> : <div className={styles.crmTaskHistory}>{recentTasks.slice(0, 25).map((task) => <button className={styles.crmHistoryRow} type="button" key={task.id} onClick={() => chooseTask(task.id)}><span><strong>{TASK_LABELS[task.task]}</strong><small>{formatDateTime(task.created_at)} · {task.id.slice(0, 8)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span>{task.error && <small className={styles.crmTaskError}>{task.error}</small>}</button>)}</div>}</section></>}
 
             {activePage === "analytics" && <><div className={styles.crmPageHeading}><div><p className={styles.crmEyebrow}>REAL DATA ONLY</p><h1>Analytics</h1><p>Distribution from current lead records and persisted tasks.</p></div></div><div className={styles.crmAnalyticsGrid}><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Leads by category</h2><p>{leads.length} total records</p></div></div>{leadCategoryCounts.length === 0 ? <p className={styles.crmEmpty}>No lead data available.</p> : <div className={styles.crmBars}>{leadCategoryCounts.map(([category, count], index) => <div className={styles.crmBarRow} key={category}><span>{category.replace(/_/g, " ")}</span><div className={styles.crmBarTrack}><motion.i initial={reduceMotion ? false : { width: 0 }} animate={{ width: `${leads.length ? (count / leads.length) * 100 : 0}%` }} transition={{ duration: reduceMotion ? 0 : 0.6, delay: index * 0.035 }} /></div><strong>{count}</strong></div>)}</div>}</section><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Score distribution</h2><p>Leads with an available score</p></div></div>{!leads.some((lead) => lead.score !== null) ? <p className={styles.crmEmpty}>No score data available.</p> : <div className={styles.crmBars}>{scoreBuckets.map((bucket, index) => <div className={styles.crmBarRow} key={bucket.label}><span>{bucket.label}</span><div className={styles.crmBarTrack}><motion.i initial={reduceMotion ? false : { width: 0 }} animate={{ width: `${leads.filter((lead) => lead.score !== null).length ? bucket.count / leads.filter((lead) => lead.score !== null).length * 100 : 0}%` }} transition={{ duration: reduceMotion ? 0 : 0.6, delay: index * 0.06 }} /></div><strong>{bucket.count}</strong></div>)}</div>}</section></div><section className={styles.crmCard}><div className={styles.crmCardHeading}><div><h2>Task history</h2><p>Latest persisted runs</p></div></div>{recentTasks.length === 0 ? <p className={styles.crmEmpty}>No task history available.</p> : <div className={styles.crmTaskHistory}>{recentTasks.slice(0, 20).map((task) => <div className={styles.crmHistoryRow} key={task.id}><span><strong>{TASK_LABELS[task.task]}</strong><small>{formatDateTime(task.created_at)}</small></span><span className={`${styles.crmStatus} ${styles[`crmStatus_${task.status}`]}`}>{STATUS_LABELS[task.status]}</span></div>)}</div>}</section></>}
 
@@ -2502,8 +2576,21 @@ export function OfficeClient() {
             {activePage === "leads" && selectedLead ? (
               <>
                 <div className={styles.drawerDetails}>
-                  <p><span>Category</span>{selectedLead.category.replace(/_/g, " ")}</p><p><span>Location</span>{selectedLead.city}</p><p><span>Email</span>{selectedLead.email || "Not available"}</p><p><span>Phone</span>{selectedLead.phone || "Not available"}</p><p><span>Website</span>{selectedLead.website || "Not available"}</p><p><span>Score</span>{selectedLead.score ?? "Not scored"}</p><p><span>Status</span>{LEAD_STATUS_LABELS[selectedLead.status]}</p>
+                  <p><span>Category</span>{selectedLead.category.replace(/_/g, " ")}</p>
+                  <p><span>Location</span>{selectedLead.location || selectedLead.city}</p>
+                  <p><span>Email</span>{selectedLead.email || "Not found"} · {selectedLead.email_status.replace(/_/g, " ")}</p>
+                  <p><span>Email source</span>{selectedLead.email_source_url || "Not found"}</p>
+                  <p><span>Phone</span>{selectedLead.phone || "Not found"} · {selectedLead.phone_status.replace(/_/g, " ")}</p>
+                  <p><span>Phone source</span>{selectedLead.phone_source_url || "Not found"}</p>
+                  <p><span>Website</span>{selectedLead.website || "No website found"}</p>
+                  <p><span>Website health</span>{selectedLead.website_status || "Not checked"}</p>
+                  <p><span>Issue</span>{selectedLead.issue}</p>
+                  <p><span>Service opportunity</span>{selectedLead.service_opportunity}</p>
+                  <p><span>Priority</span>{selectedLead.priority_score}/100</p>
+                  <p><span>Score</span>{selectedLead.score ?? "Not scored"}</p>
+                  <p><span>Status</span>{LEAD_STATUS_LABELS[selectedLead.status]}</p>
                 </div>
+                <button className={styles.crmPrimaryButton} type="button" onClick={() => void saveLeadAsClient(selectedLead)} disabled={prospectSaving || selectedLeadIsClient}>{prospectSaving ? "Saving client..." : selectedLeadIsClient ? "Already a client" : "Save as client"}</button>
                 <button className={styles.crmSecondaryButton} type="button" onClick={() => void optOutLead(selectedLead)} disabled={!selectedLead.email || selectedLead.status === "opted-out" || optingOutEmail === selectedLead.email}>{optingOutEmail === selectedLead.email ? "Saving opt-out..." : selectedLead.status === "opted-out" ? "Already opted out" : "Add email to opt-out list"}</button>
                 <PitchDraftEditor key={`drawer-lead-${selectedLead.name}`} leadName={selectedLead.name} email={selectedLead.email} initialSubject="" initialBody="" revision={pitchDraftRevision} onSaved={() => setPitchDraftRevision((revision) => revision + 1)} />
               </>

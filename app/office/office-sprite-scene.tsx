@@ -4,7 +4,7 @@ import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import styles from "./office.module.css";
 
-type TaskType = "discover" | "emails" | "score" | "pitch" | "import" | "send";
+type TaskType = "discover" | "emails" | "score" | "pitch" | "send";
 type TaskStatus =
   | "queued"
   | "assigned"
@@ -13,7 +13,7 @@ type TaskStatus =
   | "failed"
   | "timed_out"
   | "interrupted";
-type StaffId = "azhar" | "khan" | "ali" | "ayesha" | "hassan" | "sara" | "usman" | "zainab";
+type StaffId = "azhar" | "khan" | "ali" | "ayesha" | "hassan" | "sara" | "zainab";
 type PoseName = "sit" | "stand" | "walk" | "angry" | "success" | "talk";
 
 type OfficeTask = {
@@ -56,7 +56,6 @@ const TASK_LABELS: Record<TaskType, string> = {
   emails: "Email Hunter",
   score: "Scoring",
   pitch: "Pitch",
-  import: "Importer",
   send: "Sender · dry-run only",
 };
 
@@ -74,7 +73,6 @@ const DESK_POSITIONS: Record<StaffId, { x: number; y: number }> = {
   ayesha: { x: 20, y: 52 },
   hassan: { x: 20, y: 63 },
   sara: { x: 80, y: 41 },
-  usman: { x: 80, y: 52 },
   zainab: { x: 80, y: 63 },
 };
 
@@ -83,7 +81,6 @@ const LOUNGE_POSITIONS: Record<Exclude<StaffId, "azhar" | "khan">, { x: number; 
   ayesha: { x: 50, y: 41 },
   hassan: { x: 66, y: 41 },
   sara: { x: 34, y: 61 },
-  usman: { x: 50, y: 61 },
   zainab: { x: 66, y: 61 },
 };
 
@@ -135,14 +132,6 @@ const POSES: Record<StaffId, Record<PoseName, string>> = {
     angry: "sara/sara-22.png",
     success: "sara/sara-19.png",
     talk: "sara/sara-30.png",
-  },
-  usman: {
-    sit: "usman/usman-13.png",
-    stand: "usman/usman-02.png",
-    walk: "usman/usman-08.png",
-    angry: "usman/usman-17.png",
-    success: "usman/usman-20.png",
-    talk: "usman/usman-22.png",
   },
   zainab: {
     sit: "zainab/zainab-13.png",

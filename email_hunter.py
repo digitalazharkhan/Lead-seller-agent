@@ -1,75 +1,138 @@
 #!/usr/bin/env python3
-"""Websites se email addresses dhoondo."""
+"""Find and validate publicly listed business email addresses."""
 
 import json
 import re
-import requests
+from pathlib import Path
+from urllib.parse import urlsplit
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; LeadBot/1.0)"}
-EMAIL_PATTERN = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+from lead_quality import (
+    PageParser,
+    check_public_email,
+    normalize_phone,
+    robots_allows,
+    safe_fetch,
+    validate_email,
+)
+
 FILE_NAME = "leads_restaurant_lahore.json"
+EMAIL_PATTERN = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.I)
 
-def get_field(lead, *names):
-    """Kisi bhi possible naam se value nikalo."""
-    for name in names:
-        if name in lead:
-            return lead[name]
-    return None
 
-def hunt_emails():
-    with open(FILE_NAME, encoding="utf-8") as file:
+def public_email_sources(website: str) -> dict[str, str]:
+    if not website:
+        return {}
+    target = website if urlsplit(website).scheme else f"https://{website}"
+    try:
+        if not robots_allows(target):
+            return {}
+        response = safe_fetch(target)
+    except Exception:
+        return {}
+    if response.status_code != 200:
+        return {}
+
+    parser = PageParser()
+    parser.feed(response.text)
+    pages = [(response.url, response.text)]
+    for href, label in parser.links:
+        if "contact" not in f"{href} {label}".casefold():
+            continue
+        from urllib.parse import urljoin
+
+        contact_url = urljoin(response.url, href)
+        if urlsplit(contact_url).hostname != urlsplit(response.url).hostname:
+            continue
+        try:
+            if not robots_allows(contact_url):
+                continue
+            contact_response = safe_fetch(contact_url)
+        except Exception:
+            continue
+        if contact_response.status_code == 200:
+            pages.append((contact_response.url, contact_response.text))
+        break
+
+    found: dict[str, str] = {}
+    for source_url, content in pages:
+        for candidate in EMAIL_PATTERN.findall(content):
+            email, status = validate_email(candidate, source_url)
+            if status == "verified_source" and email:
+                found.setdefault(email, source_url)
+    return found
+
+
+def hunt_emails(file_path: Path | str = FILE_NAME) -> dict[str, int]:
+    path = Path(file_path)
+    with path.open(encoding="utf-8") as file:
         leads = json.load(file)
-
-    # Agar file mein seedha list nahi, kisi key ke andar hai
     if isinstance(leads, dict):
-        for value in leads.values():
-            if isinstance(value, list):
-                leads = value
-                break
+        leads = next((value for value in leads.values() if isinstance(value, list)), [])
+    if not isinstance(leads, list):
+        raise ValueError(f"{path.name} must contain a list of lead records.")
 
     found_count = 0
+    scanned_count = 0
     for lead in leads:
-        name = get_field(lead, "name", "restaurant", "title") or "Unknown"
-        website = get_field(lead, "website", "Website", "url", "www")
-
-        if not website:
-            print(f"🔍 {name}: website nahi hai — skip.")
+        if not isinstance(lead, dict):
             continue
+        scanned_count += 1
+        existing_email = str(lead.get("email") or "").strip().casefold()
+        existing_source = str(lead.get("email_source_url") or "").strip()
+        verified_email = ""
+        if existing_email and existing_source:
+            verified_email, status = check_public_email(existing_email, existing_source)
+            if status == "verified_source":
+                lead["email"] = verified_email
+                lead["email_status"] = status
+                lead.setdefault("email_source", "OpenStreetMap" if "openstreetmap.org" in existing_source else "Website")
+                lead["email_sources"] = [{"email": verified_email, "source_url": existing_source}]
+                found_count += 1
+                continue
+            lead["email_candidate"] = existing_email
+            lead["email"] = ""
+        elif existing_email:
+            candidate, status = validate_email(existing_email)
+            if status == "format_only":
+                lead["email"] = candidate
+                lead["email_status"] = "format_only"
+            else:
+                lead["email_candidate"] = existing_email
+                lead["email"] = ""
 
-        if not website.startswith("http"):
-            website = "https://" + website
-
-        print(f"🔍 {name} ki website scan kar raha hoon: {website}")
-        emails_found = set()
-
-        pages_to_try = [website]
-        for path in ["contact", "contact-us", "about", "about-us"]:
-            pages_to_try.append(website.rstrip("/") + "/" + path)
-
-        for page in pages_to_try:
-            try:
-                response = requests.get(page, headers=HEADERS, timeout=10)
-                if response.status_code == 200:
-                    emails = EMAIL_PATTERN.findall(response.text)
-                    for email in emails:
-                        bad_words = ["example", "your-email", "email.com", "domain.com", "sentry", "wixpress"]
-                        if not any(bad in email.lower() for bad in bad_words):
-                            emails_found.add(email.lower())
-            except Exception:
-                pass
-
-        if emails_found:
-            lead["email"] = sorted(emails_found)[0]
-            lead["all_emails"] = sorted(emails_found)
+        sources = public_email_sources(str(lead.get("website") or ""))
+        if sources:
+            lead["all_emails"] = sorted(sources)
+            lead["email"] = sorted(sources)[0]
+            lead["email_source"] = "Website"
+            lead["email_source_url"] = sources[lead["email"]]
+            lead["email_sources"] = [
+                {"email": email, "source_url": source_url}
+                for email, source_url in sorted(sources.items())
+            ]
+            lead["email_status"] = "verified_source"
             found_count += 1
-            print(f"   ✅ Mili: {', '.join(sorted(emails_found))}")
-        else:
-            print("   ❌ Koi email nahi mili.")
+        elif not lead.get("email"):
+            lead["email"] = ""
+            lead["email_status"] = "not_found"
+            lead["email_source"] = ""
+            lead["email_source_url"] = ""
+            lead["email_sources"] = []
 
-    with open(FILE_NAME, "w", encoding="utf-8") as file:
-        json.dump(leads, file, indent=2, ensure_ascii=False)
+        raw_phone = lead.get("phone")
+        normalized = normalize_phone(raw_phone)
+        if normalized and lead.get("phone_source_url"):
+            lead["phone"] = normalized
+            lead["phone_status"] = "verified_source"
+        elif not raw_phone:
+            lead["phone"] = ""
+            lead["phone_status"] = "not_found"
+        print(f"{lead.get('name') or 'Unknown'}: {lead.get('email') or 'not found'}")
 
-    print(f"\n🎉 {found_count} leads ke emails mile! {FILE_NAME} update ho gaya.")
+    path.write_text(json.dumps(leads, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"{found_count} leads with sourced email, {scanned_count} leads checked.")
+    return {"found": found_count, "scanned": scanned_count}
+
 
 if __name__ == "__main__":
     hunt_emails()

@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import server as base
 from email_writer import build_email
+from lead_quality import lead_fingerprints, normalize_phone, validate_email_format
 from office_tasks import (
     TASK_LIMIT,
     TaskQueueBusy,
@@ -47,12 +48,22 @@ MAX_PITCH_BODY_LENGTH = 12_000
 
 
 def lead_view(lead: dict, sent: dict, opt_outs: set) -> dict:
-    email = (lead.get("email") or "").strip().lower()
+    raw_email = (lead.get("email") or "").strip().lower()
+    email = raw_email if validate_email_format(raw_email) else ""
+    email_status = lead.get("email_status") or (
+        "format_only" if email else "not_found"
+    )
+    phone = normalize_phone(lead.get("phone"))
+    phone_status = lead.get("phone_status") or (
+        "verified_source" if phone and lead.get("phone_source_url") else "not_found"
+    )
+    if not lead.get("phone_source_url"):
+        phone = ""
     if email and is_opted_out(email, opt_outs):
         status = "opted-out"
     elif email and email in sent:
         status = "contacted"
-    elif email:
+    elif email and email_status == "verified_source":
         status = "ready"
     else:
         status = "new"
@@ -62,11 +73,26 @@ def lead_view(lead: dict, sent: dict, opt_outs: set) -> dict:
         "city": lead.get("city") or "Lahore",
         "location": lead.get("location") or lead.get("address") or lead.get("city") or "Lahore",
         "email": email,
-        "all_emails": lead.get("all_emails", []),
-        "phone": lead.get("phone", ""),
+        "all_emails": [
+            value for value in lead.get("all_emails", [])
+            if isinstance(value, str) and validate_email_format(value)
+        ],
+        "email_status": email_status,
+        "email_source": lead.get("email_source", ""),
+        "email_source_url": lead.get("email_source_url", ""),
+        "phone": phone,
+        "phone_status": phone_status,
+        "phone_source": lead.get("phone_source", ""),
+        "phone_source_url": lead.get("phone_source_url", ""),
         "website": lead.get("website", ""),
+        "website_status": lead.get("website_status", ""),
+        "website_issues": lead.get("website_issues", []),
+        "issue": lead.get("issue", "No problems found" if lead.get("website") else "No website found"),
+        "service_opportunity": lead.get("service_opportunity", "New website" if not lead.get("website") else "No immediate website service identified"),
+        "priority_score": lead.get("priority_score", 75 if not lead.get("website") else 0),
         "address": lead.get("address", ""),
         "source": lead.get("source", ""),
+        "source_url": lead.get("source_url", ""),
         "date": lead.get("date", ""),
         "score": lead.get("score"),
         "status": status,
@@ -80,15 +106,22 @@ def all_leads(root: Path = ROOT) -> list:
     combined = load_leads(root / FILE_NAME)
     for path in sorted(root.glob("leads_all_*.json")):
         combined.extend(load_leads(path))
-    unique: dict[tuple[str, str], dict] = {}
+    unique: list[dict] = []
     for lead in combined:
-        name = " ".join((lead.get("name") or "").split()).casefold()
-        location = " ".join(
-            (lead.get("address") or lead.get("location") or lead.get("city") or "Lahore").split()
-        ).casefold()
-        key = (name, location)
-        unique[key] = {**unique.get(key, {}), **lead}
-    return [lead_view(lead, sent, opt) for lead in unique.values()]
+        identities = lead_fingerprints(lead)
+        matches = [
+            index for index, existing in enumerate(unique)
+            if identities.intersection(lead_fingerprints(existing))
+        ]
+        if not matches:
+            unique.append(lead)
+            continue
+        first = matches[0]
+        unique[first] = {**unique[first], **lead}
+        for duplicate in reversed(matches[1:]):
+            unique[first] = {**unique[duplicate], **unique[first]}
+            del unique[duplicate]
+    return [lead_view(lead, sent, opt) for lead in unique]
 
 
 def lead_key(name: str) -> str:

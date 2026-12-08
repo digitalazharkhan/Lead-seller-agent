@@ -90,6 +90,56 @@ class DiscoverTests(unittest.TestCase):
         )
         self.assertTrue(all(call.args[1] == "Karachi" for call in fetch.call_args_list))
 
+    def test_discovery_deduplicates_all_files_sqlite_and_persistent_index(self):
+        elements = [
+            {"type": "node", "id": 11, "lat": 31.52, "lon": 74.35, "tags": {
+                "name": "Old Match", "website": "https://www.old-match.pk/",
+                "amenity": "restaurant",
+            }},
+            {"type": "node", "id": 12, "lat": 31.53, "lon": 74.36, "tags": {
+                "name": "Database Match", "phone": "0300 123 4567",
+                "amenity": "restaurant",
+            }},
+            {"type": "node", "id": 13, "lat": 31.54, "lon": 74.37, "tags": {
+                "name": "New Cafe", "amenity": "restaurant",
+            }},
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "leads_all_lahore.json"
+            (root / "leads_restaurant_lahore.json").write_text(json.dumps([{
+                "name": "Old Match", "city": "Lahore", "location": "Gulberg",
+                "website": "https://old-match.pk",
+            }]), encoding="utf-8")
+            database_path = root / "prospects.sqlite3"
+            server.initialize_database(database_path)
+            with server.connect_database(database_path) as connection, connection:
+                connection.execute(
+                    "INSERT INTO prospects (name, category, city, phone, email, website_url, "
+                    "has_website, lead_score, status, review_count, is_demo, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, '', '', 0, 50, 'new', 0, 0, 'now', 'now')",
+                    ("Database Match", "Restaurant", "Lahore", "+923001234567"),
+                )
+
+            with patch.object(discover, "fetch_category", return_value={"elements": elements}):
+                first = discover.discover(
+                    "Lahore", output, category="restaurant", area="Gulberg",
+                    database_path=database_path,
+                )
+                second = discover.discover(
+                    "Lahore", output, category="restaurant", area="Gulberg",
+                    database_path=database_path,
+                )
+
+            saved = json.loads(output.read_text(encoding="utf-8"))
+            index = json.loads((root / discover.SEEN_INDEX_FILE).read_text(encoding="utf-8"))
+        self.assertEqual([lead["name"] for lead in first], ["New Cafe"])
+        self.assertEqual(second, [])
+        self.assertEqual([lead["name"] for lead in saved], ["New Cafe"])
+        self.assertEqual(saved[0]["issue"], "No website found")
+        self.assertEqual(saved[0]["service_opportunity"], "New website")
+        self.assertIn("lahore::gulberg", index["searched_areas"])
+
     def test_leads_api_merges_new_file_without_dropping_existing_data(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -126,7 +176,8 @@ class DiscoverTests(unittest.TestCase):
 
         self.assertEqual(len(leads), 1)
         self.assertEqual(leads[0]["category"], "clinic")
-        self.assertEqual(leads[0]["email"], "hello@cedar.example")
+        self.assertEqual(leads[0]["email"], "")
+        self.assertEqual(leads[0]["email_status"], "not_found")
         self.assertEqual(leads[0]["source"], "OpenStreetMap")
         self.assertEqual(original_after, original)
 
@@ -155,7 +206,7 @@ class DiscoverTaskTests(unittest.TestCase):
                     }]),
                     encoding="utf-8",
                 )
-                return ProcessResult(0, "Saved 1 unique businesses.\n", "")
+                return ProcessResult(0, "0 new, 0 skipped as already known.\n", "")
 
             try:
                 with patch.object(runner, "_execute_task", side_effect=execute_discovery):

@@ -32,7 +32,6 @@ SCRIPT_TASKS = {
     "discover": ("discover.py", 900),
     "emails": ("email_hunter.py", 1200),
     "score": ("score.py", 60),
-    "import": ("import_leads.py", 60),
     "send": ("sender.py", 60),
 }
 TASK_ROLES = {
@@ -40,12 +39,11 @@ TASK_ROLES = {
     "emails": "Contact Researcher",
     "score": "Lead Analyst",
     "pitch": "Copywriter",
-    "import": "Records Clerk",
     "send": "Outreach Operator",
 }
 TERMINAL_STATES = {"completed", "failed", "timed_out", "interrupted"}
 TASK_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
-IMPORT_SUMMARY_PATTERN = re.compile(r"(\d+)\s+nayi leads,\s*(\d+)\s*update\.")
+DISCOVER_SUMMARY_PATTERN = re.compile(r"(\d+) new, (\d+) skipped as already known")
 SECRET_ASSIGNMENT_PATTERN = re.compile(
     r"(?i)\b(password|passwd|secret|token|api[_-]?key|smtp_pass)"
     r"(\s*[:=]\s*)([^\s,;]+)"
@@ -90,8 +88,8 @@ def utc_now() -> str:
 def validate_task_request(payload: Any) -> tuple[str, str | None, dict[str, str]]:
     if not isinstance(payload, dict):
         raise TaskValidationError("Request body must be a JSON object.")
-    if set(payload) - {"task", "lead_name", "city", "category"}:
-        raise TaskValidationError("Only task, lead_name, city, and category are accepted.")
+    if set(payload) - {"task", "lead_name", "city", "area", "category"}:
+        raise TaskValidationError("Only task, lead_name, city, area, and category are accepted.")
 
     task_type = payload.get("task")
     if not isinstance(task_type, str) or task_type not in TASK_ROLES:
@@ -109,15 +107,22 @@ def validate_task_request(payload: Any) -> tuple[str, str | None, dict[str, str]
         if not lead_name or len(lead_name) > 120:
             raise TaskValidationError("lead_name must contain 1 to 120 characters.")
     parameters: dict[str, str] = {}
-    if "city" in payload or "category" in payload:
+    if "city" in payload or "area" in payload or "category" in payload:
         if task_type != "discover":
-            raise TaskValidationError("city and category are only valid for discover tasks.")
+            raise TaskValidationError("city, area, and category are only valid for discover tasks.")
         city = payload.get("city", "Lahore")
         if not isinstance(city, str) or not re.fullmatch(
             r"[\w][\w .,'-]{0,119}", city.strip(), re.UNICODE
         ):
             raise TaskValidationError("city must contain 1 to 120 characters.")
         parameters["city"] = city.strip()
+        area = payload.get("area")
+        if area is not None:
+            if not isinstance(area, str) or not re.fullmatch(
+                r"[\w][\w .,'-]{0,119}", area.strip(), re.UNICODE
+            ):
+                raise TaskValidationError("area must contain 1 to 120 characters.")
+            parameters["area"] = area.strip()
         category = payload.get("category")
         if category is not None:
             if not isinstance(category, str) or category not in CATEGORY_NAMES:
@@ -141,7 +146,7 @@ def initialize_task_database(database_path: Path) -> None:
             CREATE TABLE IF NOT EXISTS office_tasks (
                 id TEXT PRIMARY KEY,
                 task TEXT NOT NULL CHECK(task IN
-                    ('discover', 'emails', 'score', 'pitch', 'import', 'send')),
+                    ('discover', 'emails', 'score', 'pitch', 'send')),
                 role TEXT NOT NULL,
                 status TEXT NOT NULL CHECK(status IN
                     ('queued', 'assigned', 'running', 'completed', 'failed',
@@ -273,7 +278,6 @@ class TaskRunner:
         self._execution_snapshots: dict[str, dict[str, Any] | None] = {}
         self._execution_started_ns: dict[str, int] = {}
         self._sent_snapshots: dict[str, dict[str, Any] | None] = {}
-        self._import_counts: dict[str, int] = {}
         initialize_task_database(self.database_path)
         self._interrupt_unfinished_tasks()
 
@@ -312,10 +316,10 @@ class TaskRunner:
         task_parameters = parameters or {}
         if not isinstance(task_parameters, dict):
             raise TaskValidationError("Task parameters must be an object.")
-        if set(task_parameters) - {"city", "category"}:
+        if set(task_parameters) - {"city", "area", "category"}:
             raise TaskValidationError("Unsupported task parameters.")
         if task_parameters and task_type != "discover":
-            raise TaskValidationError("city and category are only valid for discover tasks.")
+            raise TaskValidationError("city, area, and category are only valid for discover tasks.")
         city = task_parameters.get("city", "Lahore")
         if not isinstance(city, str) or not re.fullmatch(
             r"[\w][\w .,'-]{0,119}", city.strip(), re.UNICODE
@@ -324,8 +328,18 @@ class TaskRunner:
         category = task_parameters.get("category")
         if category is not None and category not in CATEGORY_NAMES:
             raise TaskValidationError("Discovery category is not allowlisted.")
+        area = task_parameters.get("area")
+        if area is not None and (
+            not isinstance(area, str)
+            or not re.fullmatch(r"[\w][\w .,'-]{0,119}", area.strip(), re.UNICODE)
+        ):
+            raise TaskValidationError("Area must contain 1 to 120 characters.")
         stored_parameters = (
-            {"city": city.strip(), **({"category": category} if category else {})}
+            {
+                "city": city.strip(),
+                **({"area": area.strip()} if area else {}),
+                **({"category": category} if category else {}),
+            }
             if task_type == "discover"
             else {}
         )
@@ -376,7 +390,8 @@ class TaskRunner:
     def list_tasks(self, limit: int = 50) -> list[dict[str, Any]]:
         with database_connection(self.database_path) as db:
             rows = db.execute(
-                "SELECT * FROM office_tasks ORDER BY created_at DESC, id DESC LIMIT ?",
+                "SELECT * FROM office_tasks WHERE task != 'import' "
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
                 (min(max(limit, 1), TASK_LIMIT),),
             ).fetchall()
         return [task_to_json(row, include_output=False) for row in rows]
@@ -607,18 +622,14 @@ class TaskRunner:
         before_sent_log = self._file_snapshot(self.root / SENT_LOG)
         self._execution_snapshots[task["id"]] = before_leads
         self._sent_snapshots[task["id"]] = before_sent_log
-        if task["task"] == "import":
-            with database_connection(self.database_path) as db:
-                self._import_counts[task["id"]] = db.execute(
-                    "SELECT COUNT(*) FROM prospects WHERE is_demo = 0"
-                ).fetchone()[0]
         command = [sys.executable, str(script_path)]
         if task["task"] == "discover":
             parameters = json.loads(task.get("input_json") or "{}")
             command.append(parameters.get("city", "Lahore"))
             if parameters.get("category"):
                 command.extend(["--category", parameters["category"]])
-        if task["task"] == "import":
+            if parameters.get("area"):
+                command.extend(["--area", parameters["area"]])
             command.extend(["--db", str(self.database_path.resolve())])
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         return self._run_process(
@@ -790,68 +801,6 @@ class TaskRunner:
                 raise TaskVerificationError("Sender output did not confirm dry-run behavior.")
             return {"dry_run": True}
 
-        if task_type == "import":
-            match = IMPORT_SUMMARY_PATTERN.search(process.stdout)
-            if match is None:
-                raise TaskVerificationError("Import script did not report its import totals.")
-            added, updated = int(match.group(1)), int(match.group(2))
-            leads = load_leads(self.root / FILE_NAME)
-            records = [
-                lead
-                for lead in leads
-                if isinstance(lead, dict) and (lead.get("name") or "").strip()
-            ]
-            unique_records: dict[tuple[str, str], dict[str, Any]] = {}
-            for lead in records:
-                key = (
-                    (lead.get("name") or "").strip().casefold(),
-                    (lead.get("city") or "Lahore").strip().casefold(),
-                )
-                unique_records[key] = lead
-            if added + updated != len(records):
-                raise TaskVerificationError(
-                    "Import totals do not match the valid input records."
-                )
-            with database_connection(self.database_path) as db:
-                check = db.execute("PRAGMA quick_check").fetchone()[0]
-                if check != "ok":
-                    raise TaskVerificationError("SQLite integrity check failed after import.")
-                imported_count = db.execute(
-                    "SELECT COUNT(*) FROM prospects WHERE is_demo = 0"
-                ).fetchone()[0]
-                for lead in unique_records.values():
-                    name = (lead.get("name") or "").strip()[:120]
-                    city = (lead.get("city") or "Lahore").strip()[:120]
-                    row = db.execute(
-                        "SELECT email, phone, website_url, lead_score FROM prospects "
-                        "WHERE lower(name) = lower(?) AND lower(city) = lower(?) "
-                        "AND is_demo = 0",
-                        (name, city),
-                    ).fetchone()
-                    if row is None:
-                        raise TaskVerificationError(
-                            f"Imported prospect {name} is missing from SQLite."
-                        )
-                    expected = (
-                        (lead.get("email") or "").strip().lower()[:254],
-                        (lead.get("phone") or "").strip()[:40],
-                        (lead.get("website") or "").strip()[:2048],
-                        max(1, min(100, int(lead.get("score", 50)))),
-                    )
-                    if tuple(row) != expected:
-                        raise TaskVerificationError(
-                            f"Imported prospect {name} does not match the source data."
-                        )
-            if imported_count < self._import_counts.get(task["id"], 0) + added:
-                raise TaskVerificationError(
-                    "SQLite does not contain all records reported as newly imported."
-                )
-            return {
-                "added": added,
-                "updated": updated,
-                "user_prospects": imported_count,
-            }
-
         leads_path = self.root / (
             discover_output_path(
                 json.loads(task.get("input_json") or "{}").get("city", "Lahore")
@@ -872,13 +821,10 @@ class TaskRunner:
         if not isinstance(leads, list) or any(not isinstance(lead, dict) for lead in leads):
             raise TaskVerificationError("Leads output is not a valid list of records.")
         if task_type == "discover" and any(
-            not all(
-                isinstance(lead.get(field), str) and lead[field].strip()
-                for field in ("name", "category", "city", "source", "date")
-            )
+            not isinstance(lead.get("name"), str) or not lead["name"].strip()
             for lead in leads
         ):
-            raise TaskVerificationError("Discovery output contains an incomplete lead.")
+            raise TaskVerificationError("Discovery output contains a record without a business name.")
         if task_type == "score" and any(
             not isinstance(lead.get("score"), (int, float))
             or not 0 <= lead["score"] <= 100
@@ -888,6 +834,13 @@ class TaskRunner:
         result: dict[str, Any] = {"lead_count": len(leads)}
         if task_type == "discover":
             result["output_file"] = leads_path.name
+            summary = DISCOVER_SUMMARY_PATTERN.search(process.stdout)
+            if summary is None:
+                raise TaskVerificationError(
+                    "Discovery did not report new and already-known lead counts."
+                )
+            result["new_count"] = int(summary.group(1))
+            result["skipped_known"] = int(summary.group(2))
         return result
 
     def _finish(
@@ -941,4 +894,3 @@ class TaskRunner:
         self._execution_snapshots.pop(task_id, None)
         self._execution_started_ns.pop(task_id, None)
         self._sent_snapshots.pop(task_id, None)
-        self._import_counts.pop(task_id, None)

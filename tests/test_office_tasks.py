@@ -1,9 +1,11 @@
 import json
+import os
 import shutil
 import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
@@ -43,6 +45,23 @@ def prepare_workspace(path: Path, *scripts: str) -> None:
     )
 
 
+class MockOverpassHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        body = json.dumps({"elements": [{
+            "type": "node", "id": 99, "lat": 31.52, "lon": 74.35,
+            "tags": {"name": "Task Runner Cafe", "amenity": "restaurant"},
+        }]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, _format, *_args):
+        return
+
+
 class TaskValidationTests(unittest.TestCase):
     def test_accepts_only_named_tasks_and_pitch_lead_name(self):
         self.assertEqual(validate_task_request({"task": "score"}), ("score", None, {}))
@@ -65,13 +84,17 @@ class TaskValidationTests(unittest.TestCase):
             {"task": "pitch", "lead_name": " "},
             {"task": "score", "category": "clinic"},
             {"task": "discover", "category": "not-allowed"},
+            {"task": "import"},
             {"task": "discover", "city": "La\nhore"},
+            {"task": "discover", "area": "Gul\nberg"},
         ):
             with self.subTest(payload=payload), self.assertRaises(TaskValidationError):
                 validate_task_request(payload)
 
     def test_sender_mapping_is_fixed_and_has_no_send_flag(self):
         self.assertEqual(SCRIPT_TASKS["send"], ("sender.py", 60))
+        self.assertNotIn("import", SCRIPT_TASKS)
+        self.assertNotIn("import", office_tasks.TASK_ROLES)
         self.assertNotIn("--send", str(SCRIPT_TASKS))
 
 
@@ -152,9 +175,11 @@ class TaskRunnerTests(unittest.TestCase):
         try:
             task = runner.submit(
                 "discover",
-                parameters={"city": "Karachi", "category": "clinic"},
+                parameters={"city": "Karachi", "area": "Gulberg", "category": "clinic"},
             )
-            self.assertEqual(task["input"], {"city": "Karachi", "category": "clinic"})
+            self.assertEqual(
+                task["input"], {"city": "Karachi", "area": "Gulberg", "category": "clinic"}
+            )
             command = []
 
             def capture_command(_task_id, args, _env, _timeout):
@@ -167,7 +192,57 @@ class TaskRunnerTests(unittest.TestCase):
                     "input_json": json.dumps(task["input"]),
                 })
             self.assertEqual(command[1], str((self.workspace / "discover.py").resolve()))
-            self.assertEqual(command[2:], ["Karachi", "--category", "clinic"])
+            self.assertEqual(
+                command[2:7], ["Karachi", "--category", "clinic", "--area", "Gulberg"]
+            )
+            self.assertEqual(command[7], "--db")
+            self.assertEqual(command[8], str(self.database_path.resolve()))
+        finally:
+            runner.shutdown()
+
+    def test_discover_task_executes_against_local_mock_and_temp_database(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), MockOverpassHandler) as overpass:
+            thread = threading.Thread(target=overpass.serve_forever, daemon=True)
+            thread.start()
+            try:
+                prepare_workspace(self.workspace, "discover.py", "lead_quality.py")
+                runner = self.new_runner()
+                try:
+                    with patch.dict(os.environ, {
+                        "LEAD_SELLER_OVERPASS_URL": f"http://127.0.0.1:{overpass.server_port}/interpreter",
+                    }):
+                        runner.start()
+                        task = runner.submit(
+                            "discover", parameters={"city": "Lahore", "area": "Gulberg", "category": "restaurant"},
+                        )
+                        completed = runner.wait_for_task(task["id"], 10)
+                    self.assertEqual(completed["status"], "completed", completed["error"])
+                    self.assertEqual(completed["result"]["new_count"], 1)
+                    self.assertEqual(completed["result"]["skipped_known"], 0)
+                    self.assertEqual(
+                        json.loads((self.workspace / "leads_all_lahore.json").read_text())[0]["issue"],
+                        "No website found",
+                    )
+                finally:
+                    runner.shutdown()
+            finally:
+                overpass.shutdown()
+                thread.join(timeout=2)
+
+    def test_email_task_executes_without_network_when_contacts_are_absent(self):
+        prepare_workspace(self.workspace, "email_hunter.py", "lead_quality.py")
+        leads = [{"name": "No Contact Cafe", "website": "", "email": "", "phone": ""}]
+        (self.workspace / LEADS_NAME).write_text(json.dumps(leads), encoding="utf-8")
+        runner = self.new_runner()
+        try:
+            runner.start()
+            task = runner.submit("emails")
+            completed = runner.wait_for_task(task["id"], 5)
+            self.assertEqual(completed["status"], "completed", completed["error"])
+            updated = json.loads((self.workspace / LEADS_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(updated[0]["email"], "")
+            self.assertEqual(updated[0]["email_status"], "not_found")
+            self.assertEqual(updated[0]["phone_status"], "not_found")
         finally:
             runner.shutdown()
 
@@ -308,42 +383,6 @@ class TaskRunnerTests(unittest.TestCase):
         finally:
             runner.shutdown()
             recovered.shutdown()
-
-    def test_import_uses_database_and_verifies_import_totals(self):
-        prepare_workspace(
-            self.workspace,
-            "import_leads.py",
-            "sender.py",
-            "email_writer.py",
-            "server.py",
-        )
-        runner = self.new_runner()
-        try:
-            runner.start()
-            task = runner.submit("import")
-            completed = runner.wait_for_task(task["id"], 5)
-            self.assertEqual(completed["status"], "completed")
-            self.assertEqual(completed["result"]["added"], 1)
-            self.assertEqual(completed["result"]["user_prospects"], 1)
-            with database_connection(self.database_path) as db:
-                row = db.execute(
-                    "SELECT id, name FROM prospects WHERE name = ?",
-                    ("Cedar House Cafe",),
-                ).fetchone()
-            self.assertIsNotNone(row)
-            activity = desk.base.connect_database(self.database_path)
-            try:
-                imported_event = activity.execute(
-                    "SELECT event_type, to_status FROM prospect_activity_events "
-                    "WHERE prospect_id = ? ORDER BY id DESC LIMIT 1",
-                    (row["id"],),
-                ).fetchone()
-            finally:
-                activity.close()
-            self.assertEqual(imported_event["event_type"], "imported")
-            self.assertEqual(imported_event["to_status"], "new")
-        finally:
-            runner.shutdown()
 
     def test_send_task_runs_sender_without_real_send_flag(self):
         prepare_workspace(self.workspace, "sender.py", "email_writer.py")
